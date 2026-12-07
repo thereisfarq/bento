@@ -732,6 +732,10 @@
 
 /* Keep the tool mark on the landing screen, not in the editor toolbar. */
 .topbar-left > .logo{display:none!important}
+.image-order { width: min(94%, 64rem); margin: 1rem auto; }
+  .image-order li { margin-block: .4rem; overflow-wrap: anywhere; }
+  .image-order .btn { margin: .2rem; }
+  .image-order [disabled] { opacity: .45; }
 </style>
 </head>
 <body>
@@ -739,7 +743,7 @@
 
   <header class="topbar">
     <div class="topbar-left">
-      <a class="farq-outpost" href="https://thereisfarq.github.io/" aria-label="Farq Outpost home"><span>Farq Outpost | All Tools</span><span class="outpost-arrow" aria-hidden="true">↗</span></a>
+      <a class="farq-outpost" href="https://thereisfarq.github.io/#tools" aria-label="All tools at Farq Outpost"><span>Farq Outpost | All Tools</span><span class="outpost-arrow" aria-hidden="true">↗</span></a>
       <button class="logo" id="logoHomeBtn" type="button" aria-label="BENTO home"><img src="bento-logo.svg" alt="BENTO" /></button>
       <button class="topbar-icon-btn" id="infoBtn" type="button" aria-label="How bento grids work">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="9.25"/><path d="M12 11v5.5" stroke-linecap="round"/><circle cx="12" cy="7.6" r="0.9" fill="currentColor" stroke="none"/></svg>
@@ -750,7 +754,7 @@
         <button class="btn btn-ghost" id="addMoreBtnTop" hidden>Add images</button>
         <button class="btn btn-accent" id="clearAllBtn" disabled>Clear all</button>
       </div>
-      <button class="topbar-icon-btn" id="downloadBtn" type="button" aria-label="Preview & download" hidden>
+      <button class="topbar-icon-btn" id="downloadBtn" type="button" disabled aria-label="Preview & download" hidden>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M4 19h16"/></svg>
       </button>
       <button class="topbar-icon-btn" id="landingShareBtn" type="button" aria-label="Share">
@@ -779,7 +783,8 @@
         <img src="bento-logo.svg" alt="BENTO" />
       </div>
       <p class="landing-tagline">Turn a handful of photos into an instant bento grid — no cropping, nothing uploaded anywhere.</p>
-      <button class="btn btn-primary btn-lg" id="makeBentoBtn" type="button">Make Bento</button>
+      <button class="btn btn-primary btn-lg" id="makeBentoBtn" type="button">Choose images</button>
+      <button class="btn btn-ghost btn-lg" id="sampleBentoBtn" type="button">Try a sample grid</button>
     </div>
   </section>
 
@@ -816,6 +821,7 @@
       <div class="grid-wrap">
         <div class="grid" id="grid"></div>
       </div>
+      <details class="image-order"><summary>Reorder images</summary><ol id="imageOrder"></ol></details>
     </div>
   </div>
 
@@ -1127,7 +1133,8 @@
 
       const removeBtn = document.createElement("button");
       removeBtn.className = "icon-btn remove";
-      removeBtn.title = "Remove image";
+      removeBtn.title = "Remove " + item.file.name;
+      removeBtn.setAttribute("aria-label", removeBtn.title + " · image " + (items.indexOf(item) + 1));
       removeBtn.innerHTML = closeIconSvg();
       removeBtn.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -1198,6 +1205,8 @@
     els.populated.hidden = !hasItems;
     els.addMoreBtnTop.hidden = !hasItems;
     els.clearAllBtn.disabled = !hasItems;
+    els.downloadBtn.disabled = els.previewBtn.disabled = !hasItems;
+    renderImageOrder();
     scheduleSessionSave();
     if (!hasItems) {
       els.grid.innerHTML = "";
@@ -1326,6 +1335,32 @@
     });
   }
 
+  function renderImageOrder() {
+    const list = document.getElementById("imageOrder");
+    list.replaceChildren();
+    items.forEach((item, index) => {
+      const row = document.createElement("li");
+      row.textContent = item.file.name + " ";
+      list.appendChild(row);
+      [-1, 1].forEach(direction => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "btn btn-ghost";
+        button.textContent = direction < 0 ? "Move earlier" : "Move later";
+        button.setAttribute("aria-label", button.textContent + " · " + item.file.name + " · image " + (index + 1));
+        button.disabled = !items[index + direction];
+        button.addEventListener("click", () => {
+          swapItems(item.id, items[index + direction].id);
+          const nextRow = list.children[index + direction];
+          const nextButtons = nextRow.querySelectorAll("button");
+          const next = nextButtons[direction < 0 ? 0 : 1];
+          (next.disabled ? nextRow.querySelector("button:enabled") : next)?.focus();
+        });
+        row.appendChild(button);
+      });
+    });
+  }
+
   function swapItems(sourceId, targetId) {
     const from = items.findIndex(it => it.id === sourceId);
     const to = items.findIndex(it => it.id === targetId);
@@ -1361,35 +1396,44 @@
   /* =========================================================
      UPLOAD
      ========================================================= */
-  function handleFiles(fileList) {
+  async function handleFiles(fileList) {
     const files = Array.from(fileList).filter(f => /^image\/(png|jpeg|webp)$/.test(f.type));
-    if (!files.length) return;
+    if (!files.length) {
+      if (fileList.length) showToast("Choose JPG, PNG or WebP images.");
+      return;
+    }
 
-    files.forEach(file => {
+    const decoded = await Promise.all(files.map(file => new Promise(resolve => {
       const url = URL.createObjectURL(file);
       const img = new Image();
-      img.onload = () => {
-        const item = {
-          id: nextId++,
-          file,
-          fileType: file.type,
-          url,
-          naturalW: img.naturalWidth,
-          naturalH: img.naturalHeight,
-          aspectClass: classifyAspect(img.naturalWidth, img.naturalHeight),
-          overrideType: null,
-          keepWithId: null,
-          _img: img,
-        };
-        items.push(item);
-        render();
-      };
+      img.onload = () => resolve({
+        id: nextId++,
+        file,
+        fileType: file.type,
+        url,
+        naturalW: img.naturalWidth,
+        naturalH: img.naturalHeight,
+        aspectClass: classifyAspect(img.naturalWidth, img.naturalHeight),
+        overrideType: null,
+        keepWithId: null,
+        _img: img,
+      });
       img.onerror = () => {
         URL.revokeObjectURL(url);
         showToast("Couldn't read " + file.name);
+        resolve(null);
       };
       img.src = url;
-    });
+    })));
+    const loaded = decoded.filter(Boolean);
+    if (!loaded.length) return;
+    items.push(...loaded);
+    if (currentView === "landing") {
+      currentView = "editor";
+      showView();
+    } else {
+      render();
+    }
   }
 
   function clearAll() {
@@ -2056,7 +2100,33 @@
   /* =========================================================
      WIRE UP UI
      ========================================================= */
-  els.makeBentoBtn.addEventListener("click", () => { currentView = "editor"; showView(); });
+  els.makeBentoBtn.addEventListener("click", () => els.fileInput.click());
+  document.getElementById("sampleBentoBtn").addEventListener("click", async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      const samples = [[640, 420, "#ed9e88", "#652f41"], [380, 540, "#afc9ae", "#284b49"], [450, 450, "#ebcd75", "#795727"]];
+      const files = await Promise.all(samples.map(async ([width, height, background, foreground], index) => {
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const context = canvas.getContext("2d");
+        context.fillStyle = background;
+        context.fillRect(0, 0, width, height);
+        context.fillStyle = foreground;
+        context.beginPath();
+        context.ellipse(width / 2, height / 2, width / 3, height / 4, index - 1, 0, Math.PI * 2);
+        context.fill();
+        const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+        return new File([blob], "Sample " + (index + 1) + ".png", { type: "image/png" });
+      }));
+      await handleFiles(files);
+    } catch (error) {
+      showToast("Could not prepare the sample images.");
+    } finally {
+      button.disabled = false;
+    }
+  });
   els.logoHomeBtn.addEventListener("click", () => { currentView = "landing"; showView(); });
 
   els.dropzone.addEventListener("click", () => els.fileInput.click());
