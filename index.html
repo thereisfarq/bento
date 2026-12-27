@@ -373,6 +373,19 @@
 
   .tile.dragging { opacity: 0.35; }
   .tile.resize-selected { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .tile .tile-size-lock {
+    position: absolute;
+    right: .45rem;
+    bottom: .45rem;
+    opacity: 0;
+    transition: opacity var(--transition-fast);
+  }
+  .tile:hover .tile-size-lock, .tile:focus-within .tile-size-lock,
+  .tile .tile-size-lock[aria-pressed="true"] { opacity: 1; }
+  .tile .tile-size-lock[aria-pressed="true"] { background: var(--accent); color: var(--hover-ink); }
+  @media (hover: none) {
+    .tile .tile-size-lock { opacity: 1; }
+  }
   .grid.is-resizing { cursor: ew-resize; user-select: none; }
   .grid.is-resizing .tile { transition: none; }
 
@@ -982,7 +995,9 @@
   // items: ordered array of { id, file, url, naturalW, naturalH, aspectClass, overrideType, _img }
   let items = [];
   let nextId = 1;
-  let lockedRows = null;
+  let lockedRows = [];
+  let unlockedRuns = [];
+  const resizeFromEdge = new Map();
   let selectedResizeId = null;
   let lastGridWidth = 0;
   const lockLayout = document.getElementById("lockLayout");
@@ -1254,7 +1269,26 @@
       overlay.appendChild(bottomRow);
       tile.appendChild(overlay);
 
-      if (!lockedRows) wireDragEvents(tile, handle, item.id);
+      if (lockedRows) {
+        const lock = document.createElement("button");
+        lock.type = "button";
+        lock.className = "icon-btn tile-size-lock";
+        lock.setAttribute("aria-label", "Lock size of " + imageName(item) + " · image " + (items.indexOf(item) + 1));
+        lock.setAttribute("aria-pressed", String(Boolean(item.sizeLocked)));
+        lock.title = item.sizeLocked ? "Unlock tile size" : "Lock tile size";
+        const shackle = item.sizeLocked ? "M4 7V4a3 3 0 0 1 6 0v3" : "M4 7V4a3 3 0 0 1 6 0";
+        lock.innerHTML = '<svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="' + shackle + '"/><rect x="2.5" y="6.5" width="9" height="6.5" rx="1.5"/></svg>';
+        lock.addEventListener("click", event => {
+          item.sizeLocked = !item.sizeLocked;
+          render();
+          if (event.detail === 0) {
+            els.grid.querySelector(`[data-id="${item.id}"] .tile-size-lock`)?.focus({ preventScroll: true });
+          }
+        });
+        tile.appendChild(lock);
+      } else {
+        wireDragEvents(tile, handle, item.id);
+      }
     }
 
     return tile;
@@ -1316,8 +1350,24 @@
     const layout = computeJustifiedLayout(items, referenceWidth);
     const scale = containerWidth / referenceWidth;
     if (lockedRows) lockedRows = layout.rows;
-    updateResizeControls(layout);
-
+    const itemsById = new Map(items.map(item => [item.id, item]));
+    unlockedRuns = [];
+    if (lockedRows) {
+      for (const row of lockedRows) {
+        let run = [];
+        for (const id of row) {
+          const item = itemsById.get(id);
+          if (item.sizeLocked) {
+            if (run.length > 1) unlockedRuns.push(run);
+            run = [];
+          } else {
+            run.push(item);
+          }
+        }
+        if (run.length > 1) unlockedRuns.push(run);
+      }
+    }
+    updateResizeControls();
 
     // the corner-radius slider is calibrated against the full MAX_CANVAS_W
     // export size; on a narrow phone the live grid renders much smaller
@@ -1329,7 +1379,7 @@
     els.grid.classList.remove("is-resizing");
     els.grid.replaceChildren();
     const tilesById = new Map();
-    const itemsById = new Map(items.map(item => [item.id, item]));
+    resizeFromEdge.clear();
     for (const p of layout.placed) {
       const item = itemsById.get(p.id);
       if (!item) continue;
@@ -1338,13 +1388,10 @@
       tilesById.set(p.id, tile);
       els.grid.appendChild(tile);
     }
-    if (lockedRows) {
-      for (const row of layout.rows) {
-        for (let i = 1; i < row.length; i++) {
-          const left = row[i - 1], right = row[i];
-          els.grid.appendChild(buildTileDivider(itemsById.get(left), itemsById.get(right),
-            tilesById.get(left), tilesById.get(right)));
-        }
+    for (const run of unlockedRuns) {
+      for (let i = 1; i < run.length; i++) {
+        const left = run[i - 1], right = run[i];
+        els.grid.appendChild(buildTileDivider(left, right, tilesById.get(left.id), tilesById.get(right.id)));
       }
     }
   }
@@ -1355,6 +1402,7 @@
     divider.tabIndex = 0;
     divider.setAttribute("role", "separator");
     divider.setAttribute("aria-orientation", "vertical");
+    divider.setAttribute("aria-keyshortcuts", "ArrowLeft ArrowRight Home End");
     divider.setAttribute("aria-describedby", "resizeHint");
     const leftIndex = items.indexOf(left) + 1;
     const rightIndex = items.indexOf(right) + 1;
@@ -1435,6 +1483,14 @@
       const delta = { ArrowLeft: -step, ArrowRight: step, Home: pair.min, End: pair.max }[event.key];
       resize(pair, delta);
       scheduleSessionSave();
+    });
+    resizeFromEdge.set(left.id, weight => {
+      const pair = measure();
+      resize(pair, (weight - pair.leftWeight) * pair.leftUnit);
+    });
+    resizeFromEdge.set(right.id, weight => {
+      const pair = measure();
+      resize(pair, (pair.rightWeight - weight) * pair.rightUnit);
     });
     describe(measure(), 0);
     return divider;
@@ -1540,9 +1596,11 @@
     });
   }
 
-  function updateResizeControls(layout) {
+  function updateResizeControls() {
     const isLocked = Boolean(lockedRows);
-    lockLayout.disabled = false;
+    const hasSizeLocks = items.some(item => item.sizeLocked);
+    lockLayout.disabled = hasSizeLocks;
+    lockLayout.title = hasSizeLocks ? "Unlock the individual tiles before rearranging." : "";
     lockLayout.setAttribute("aria-pressed", String(isLocked));
     lockLayout.textContent = isLocked ? "Unlock layout" : "Lock layout";
     resizePanel.hidden = !isLocked;
@@ -1550,8 +1608,7 @@
     els.aspectCheckbox.checked = isLocked || maintainAspect;
     if (!isLocked) return;
 
-    const eligibleIds = new Set(layout.rows.filter(row => row.length > 1).flat());
-    const eligible = items.filter(item => eligibleIds.has(item.id));
+    const eligible = unlockedRuns.flat();
     const selected = eligible.find(item => item.id === selectedResizeId) || eligible[0];
     selectedResizeId = selected?.id ?? null;
     const oldOptions = [...resizeTile.options].map(option => Number(option.value));
@@ -1562,15 +1619,19 @@
     resizeTile.value = selected ? String(selected.id) : "";
     updateResizeValues();
     document.getElementById("resizeHint").textContent = selected
-      ? "Drag a shared edge or use the arrow keys on its handle."
-      : "A row needs at least two tiles to adjust their relative widths.";
+      ? "Drag a shared edge. Hover a tile to lock its size."
+      : "Two adjacent unlocked tiles are needed to resize a shared edge.";
   }
 
   function updateResizeValues() {
     const selected = items.find(item => item.id === selectedResizeId);
     resizeWeight.value = String(Math.round((selected?.resizeWeight || 1) * 100));
     resizeValue.textContent = resizeWeight.value + "%";
-    resetSizes.disabled = !items.some(item => item.resizeWeight && item.resizeWeight !== 1);
+    const hasSizeLocks = items.some(item => item.sizeLocked);
+    resetSizes.textContent = hasSizeLocks ? "Reset unlocked sizes" : "Reset sizing";
+    resetSizes.disabled = hasSizeLocks
+      ? !unlockedRuns.some(run => run.some(item => Math.abs((item.resizeWeight || 1) - (run[0].resizeWeight || 1)) > .001))
+      : !items.some(item => item.resizeWeight && item.resizeWeight !== 1);
   }
 
   lockLayout.addEventListener("click", () => {
@@ -1586,13 +1647,22 @@
     render();
   });
   resizeWeight.addEventListener("input", () => {
-    const selected = items.find(item => item.id === selectedResizeId);
-    if (!selected) return;
-    selected.resizeWeight = Number(resizeWeight.value) / 100;
-    render();
+    resizeFromEdge.get(selectedResizeId)?.(Number(resizeWeight.value) / 100);
+    scheduleSessionSave();
   });
   resetSizes.addEventListener("click", () => {
-    items.forEach(item => { item.resizeWeight = 1; });
+    if (items.some(item => item.sizeLocked)) {
+      for (const run of unlockedRuns) {
+        // Keep each unlocked run's combined width so adjacent locked tiles
+        // retain their exact positions and widths after the reset.
+        const aspects = run.map(item => item.naturalW / item.naturalH);
+        const weightedWidth = run.reduce((sum, item, index) => sum + aspects[index] * (item.resizeWeight || 1), 0);
+        const weight = weightedWidth / aspects.reduce((sum, aspect) => sum + aspect, 0);
+        run.forEach(item => { item.resizeWeight = weight; });
+      }
+    } else {
+      items.forEach(item => { item.resizeWeight = 1; });
+    }
     render();
   });
 
@@ -1651,6 +1721,7 @@
     if (idx === -1) return;
     URL.revokeObjectURL(items[idx].url);
     items.splice(idx, 1);
+    if (!items.length) lockedRows = [];
     render();
   }
 
@@ -1688,6 +1759,11 @@
     })));
     const loaded = decoded.filter(Boolean);
     if (!loaded.length) return;
+    // Let a board that has not been adjusted pack new uploads together.
+    // Once a tile is resized or locked, new images go into new rows.
+    if (lockedRows && !items.some(item => item.sizeLocked || (item.resizeWeight && item.resizeWeight !== 1))) {
+      lockedRows = [];
+    }
     items.push(...loaded);
     if (currentView === "landing") {
       currentView = "editor";
@@ -1700,7 +1776,7 @@
   function clearAll() {
     items.forEach(it => URL.revokeObjectURL(it.url));
     items = [];
-    lockedRows = null;
+    lockedRows = [];
     try { sessionStorage.removeItem(SESSION_KEY); } catch (_) {}
     render();
   }
@@ -1757,10 +1833,11 @@
           fileType: (it.file && it.file.type) || it.fileType || "image/jpeg",
           fileName: imageName(it),
           resizeWeight: it.resizeWeight || 1,
+          sizeLocked: Boolean(it.sizeLocked),
         });
       }
       sessionStorage.setItem(SESSION_KEY, JSON.stringify({
-        v: 1, cornerRadius, maintainAspect, currentView, lockedRows, items: serialized,
+        v: 2, cornerRadius, maintainAspect, currentView, lockedRows, items: serialized,
       }));
     } catch (_) {
       // quota exceeded or storage unavailable — autosave is best-effort only
@@ -1782,6 +1859,7 @@
         id: rec.id,
         file: null,
         fileName: rec.fileName,
+        sizeLocked: Boolean(rec.sizeLocked),
         resizeWeight: Math.min(MAX_RESIZE_WEIGHT, Math.max(MIN_RESIZE_WEIGHT, Number(rec.resizeWeight) || 1)),
         fileType: rec.fileType || "image/jpeg",
         url: rec.url,
@@ -1794,7 +1872,11 @@
         _sessionThumb: rec.url,
       };
     });
-    if (Array.isArray(data.lockedRows) && data.lockedRows.every(Array.isArray)) lockedRows = data.lockedRows;
+    if (Array.isArray(data.lockedRows) && data.lockedRows.every(Array.isArray)) {
+      lockedRows = data.lockedRows;
+    } else if (data.v === 2 && data.lockedRows === null && !items.some(item => item.sizeLocked)) {
+      lockedRows = null;
+    }
     nextId = maxId + 1;
     if (typeof data.cornerRadius === "number") cornerRadius = data.cornerRadius;
     if (typeof data.maintainAspect === "boolean") maintainAspect = data.maintainAspect;
