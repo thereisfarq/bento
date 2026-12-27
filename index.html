@@ -896,7 +896,7 @@
 <input type="file" id="fileInput" class="sr-only" accept="image/png,image/jpeg,image/webp" multiple>
 <div class="toast" id="toast"></div>
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js" defer></script>
+<script src="./vendor/jspdf-4.2.1.umd.min.js" defer></script>
 <script>
 (function () {
   "use strict";
@@ -1263,7 +1263,7 @@
     els.imageCount.textContent = items.length + (items.length === 1 ? " image" : " images");
 
     const containerWidth = Math.min(els.grid.clientWidth || 0, MAX_CANVAS_W) || Math.min(els.gridWrap.clientWidth - 4, MAX_CANVAS_W);
-    const referenceWidth = lockedRows ? MAX_CANVAS_W - Number(exportPadding.value) * 2 : containerWidth;
+    const referenceWidth = MAX_CANVAS_W - Number(exportPadding.value) * 2;
     const layout = computeJustifiedLayout(items, referenceWidth);
     const scale = containerWidth / referenceWidth;
     if (lockedRows) lockedRows = layout.rows;
@@ -1417,7 +1417,7 @@
     if (lockedRows) {
       lockedRows = null;
     } else {
-      lockedRows = computeJustifiedLayout(items, els.grid.clientWidth || MAX_CANVAS_W, null).rows;
+      lockedRows = exportLayout().layout.rows;
     }
     render();
   });
@@ -2354,7 +2354,7 @@
   }
 
   els.clearAllBtn.addEventListener("click", clearAll);
-  exportPadding.addEventListener("input", () => { if (lockedRows) render(); });
+  exportPadding.addEventListener("input", render);
   [exportWidth, exportPadding, exportBackground, exportBranding].forEach(control => {
     control.addEventListener("input", renderPreviewContent);
   });
