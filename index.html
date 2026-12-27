@@ -373,6 +373,46 @@
 
   .tile.dragging { opacity: 0.35; }
   .tile.resize-selected { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .grid.is-resizing { cursor: ew-resize; user-select: none; }
+  .grid.is-resizing .tile { transition: none; }
+
+  .tile-divider {
+    position: absolute;
+    z-index: 3;
+    width: 24px;
+    transform: translateX(-50%);
+    cursor: ew-resize;
+    touch-action: pan-y;
+  }
+  .tile-divider::before, .tile-divider::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    pointer-events: none;
+    border-radius: 8px;
+  }
+  .tile-divider::before {
+    top: 0;
+    bottom: 0;
+    width: 2px;
+    background: var(--accent);
+    opacity: 0;
+  }
+  .tile-divider::after {
+    top: 50%;
+    transform: translate(-50%, -50%);
+    width: 6px;
+    height: min(28px, 65%);
+    background: var(--accent);
+    border: 1px solid var(--bg);
+  }
+  .tile-divider:hover::before, .tile-divider:focus-visible::before,
+  .tile-divider.is-active::before { opacity: 1; }
+  @media (pointer: coarse) {
+    .tile-divider { width: 32px; }
+  }
+
   .resize-panel { width: min(94%, 64rem); margin: .5rem auto 1rem; }
   .resize-panel:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1rem; }
   .resize-panel label { display: flex; align-items: center; gap: .5rem; font-size: .8rem; }
@@ -832,7 +872,7 @@
       </div>
       <div class="resize-panel" id="resizePanel" hidden>
         <label>Tile <select id="resizeTile"></select></label>
-        <label>Relative width <input id="resizeWeight" type="range" min="50" max="200" value="100"></label>
+        <label>Relative width <input id="resizeWeight" type="range" min="25" max="400" value="100"></label>
         <output id="resizeValue" for="resizeWeight">100%</output>
         <button type="button" class="btn btn-ghost" id="resetSizes">Reset sizing</button>
         <span id="resizeHint"></span>
@@ -908,6 +948,8 @@
   const GAP = 10;               // px, both within the grid and export
   const MAX_CANVAS_W = 1200;    // grid / export canvas caps out here
   const BAR_H = 88;             // branded bottom bar height, baked into exports
+  const MIN_RESIZE_WEIGHT = .25;
+  const MAX_RESIZE_WEIGHT = 4;
   const DEFAULT_RADIUS = 10;    // default tile corner radius, user-adjustable
   const SESSION_KEY = "bento_session_v1"; // sessionStorage token for the active tab session
   const SESSION_MAX_EDGE = 1200; // downscale cap for autosaved thumbnails
@@ -942,6 +984,7 @@
   let nextId = 1;
   let lockedRows = null;
   let selectedResizeId = null;
+  let lastGridWidth = 0;
   const lockLayout = document.getElementById("lockLayout");
   const resizePanel = document.getElementById("resizePanel");
   const resizeTile = document.getElementById("resizeTile");
@@ -1053,12 +1096,12 @@
   // shape, and "standard" already means "leave it be."
   const TARGET_ASPECT = { wide: 16 / 9, tall: 3 / 4 };
 
-  function isForcedCrop(item) {
-    return !maintainAspect && !!item.overrideType && TARGET_ASPECT[item.overrideType] != null;
+  function isForcedCrop(item, rowLock) {
+    return !rowLock && !maintainAspect && !!item.overrideType && TARGET_ASPECT[item.overrideType] != null;
   }
 
-  function effectiveAspect(item) {
-    if (isForcedCrop(item)) return TARGET_ASPECT[item.overrideType];
+  function effectiveAspect(item, rowLock) {
+    if (isForcedCrop(item, rowLock)) return TARGET_ASPECT[item.overrideType];
     return item.naturalW / item.naturalH;
   }
 
@@ -1067,7 +1110,7 @@
     if (!orderedItems.length || containerWidth <= 0) return result;
 
     const typeMap = getEffectiveTypes(orderedItems);
-    const claimWidth = item => BASE_H * effectiveAspect(item) * PRIORITY_WEIGHT[typeMap.get(item.id)];
+    const claimWidth = item => BASE_H * effectiveAspect(item, rowLock) * PRIORITY_WEIGHT[typeMap.get(item.id)];
 
     // Pass 1 — row membership, weighted by priority. If two items were
     // explicitly paired (dragged to sit beside one another — see
@@ -1111,7 +1154,7 @@
     result.rows = rows.map(row => row.map(item => item.id));
     let y = 0;
     rows.forEach(row => {
-      const aspects = row.map(item => effectiveAspect(item));
+      const aspects = row.map(item => effectiveAspect(item, rowLock));
       const totalAspect = aspects.reduce((a, b) => a + b, 0);
       const totalGaps = GAP * (row.length - 1);
       const fillWidth = containerWidth - totalGaps;
@@ -1123,7 +1166,7 @@
         const w = fillWidth * weights[i] / totalWeight;
         result.placed.push({
           id: item.id, x, y, w, h: rowHeight, type: typeMap.get(item.id),
-          cropped: isForcedCrop(item),
+          cropped: isForcedCrop(item, rowLock),
         });
         x += w + GAP;
       });
@@ -1243,6 +1286,11 @@
   /* =========================================================
      RENDER — editor grid
      ========================================================= */
+  function editorWidth() {
+    return Math.min(els.grid.clientWidth || 0, MAX_CANVAS_W) ||
+      Math.min(els.gridWrap.clientWidth - 4, MAX_CANVAS_W);
+  }
+
   function render() {
     const hasItems = items.length > 0;
     els.emptyState.hidden = hasItems;
@@ -1262,7 +1310,8 @@
 
     els.imageCount.textContent = items.length + (items.length === 1 ? " image" : " images");
 
-    const containerWidth = Math.min(els.grid.clientWidth || 0, MAX_CANVAS_W) || Math.min(els.gridWrap.clientWidth - 4, MAX_CANVAS_W);
+    const containerWidth = editorWidth();
+    lastGridWidth = containerWidth;
     const referenceWidth = MAX_CANVAS_W - Number(exportPadding.value) * 2;
     const layout = computeJustifiedLayout(items, referenceWidth);
     const scale = containerWidth / referenceWidth;
@@ -1277,14 +1326,118 @@
     // --radius to just this container keeps what you see honest.
     els.grid.style.setProperty("--radius", (cornerRadius * Math.min(1, containerWidth / MAX_CANVAS_W)) + "px");
     els.grid.style.height = (layout.canvasHeight * scale) + "px";
-    els.grid.innerHTML = "";
+    els.grid.classList.remove("is-resizing");
+    els.grid.replaceChildren();
+    const tilesById = new Map();
+    const itemsById = new Map(items.map(item => [item.id, item]));
     for (const p of layout.placed) {
-      const item = items.find(it => it.id === p.id);
+      const item = itemsById.get(p.id);
       if (!item) continue;
       const tile = buildTileEl(item, { ...p, x: p.x * scale, y: p.y * scale, w: p.w * scale, h: p.h * scale },
         { interactive: true, type: p.type });
+      tilesById.set(p.id, tile);
       els.grid.appendChild(tile);
     }
+    if (lockedRows) {
+      for (const row of layout.rows) {
+        for (let i = 1; i < row.length; i++) {
+          const left = row[i - 1], right = row[i];
+          els.grid.appendChild(buildTileDivider(itemsById.get(left), itemsById.get(right),
+            tilesById.get(left), tilesById.get(right)));
+        }
+      }
+    }
+  }
+
+  function buildTileDivider(left, right, leftTile, rightTile) {
+    const divider = document.createElement("div");
+    divider.className = "tile-divider";
+    divider.tabIndex = 0;
+    divider.setAttribute("role", "separator");
+    divider.setAttribute("aria-orientation", "vertical");
+    divider.setAttribute("aria-describedby", "resizeHint");
+    const leftIndex = items.indexOf(left) + 1;
+    const rightIndex = items.indexOf(right) + 1;
+    divider.setAttribute("aria-label", `Resize tiles ${leftIndex} and ${rightIndex}`);
+
+    const rightX = parseFloat(rightTile.style.left);
+    const gap = rightX - parseFloat(leftTile.style.left) - parseFloat(leftTile.style.width);
+    divider.style.left = (rightX - gap / 2) + "px";
+    divider.style.top = rightTile.style.top;
+    divider.style.height = rightTile.style.height;
+
+    function measure() {
+      const leftWidth = parseFloat(leftTile.style.width);
+      const rightWidth = parseFloat(rightTile.style.width);
+      const leftWeight = left.resizeWeight || 1;
+      const rightWeight = right.resizeWeight || 1;
+      const leftUnit = leftWidth / leftWeight;
+      const rightUnit = rightWidth / rightWeight;
+      // Keep an edge usable on small screens without permitting a tile that
+      // is already narrower than the minimum to shrink further.
+      const min = Math.max(Math.min(24, leftWidth) - leftWidth,
+        leftUnit * (MIN_RESIZE_WEIGHT - leftWeight), rightUnit * (rightWeight - MAX_RESIZE_WEIGHT));
+      const max = Math.min(rightWidth - Math.min(24, rightWidth),
+        leftUnit * (MAX_RESIZE_WEIGHT - leftWeight), rightUnit * (rightWeight - MIN_RESIZE_WEIGHT));
+      return { leftWidth, rightWidth, leftWeight, rightWeight, leftUnit, rightUnit, min, max,
+        rightX: parseFloat(rightTile.style.left), edgeX: parseFloat(divider.style.left) };
+    }
+
+    function describe(pair, delta) {
+      const percent = value => Math.round((pair.leftWidth + value) / (pair.leftWidth + pair.rightWidth) * 100);
+      divider.setAttribute("aria-valuemin", String(percent(pair.min)));
+      divider.setAttribute("aria-valuemax", String(percent(pair.max)));
+      divider.setAttribute("aria-valuenow", String(percent(delta)));
+      divider.setAttribute("aria-valuetext", `Tile ${leftIndex} ${percent(delta)}%, tile ${rightIndex} ${100 - percent(delta)}%`);
+    }
+
+    function resize(pair, requestedDelta) {
+      const delta = Math.max(pair.min, Math.min(pair.max, requestedDelta));
+      left.resizeWeight = pair.leftWeight + delta / pair.leftUnit;
+      right.resizeWeight = pair.rightWeight - delta / pair.rightUnit;
+      leftTile.style.width = (pair.leftWidth + delta) + "px";
+      rightTile.style.width = (pair.rightWidth - delta) + "px";
+      rightTile.style.left = (pair.rightX + delta) + "px";
+      divider.style.left = (pair.edgeX + delta) + "px";
+      describe(pair, delta);
+      updateResizeValues();
+    }
+
+    let drag = null;
+    divider.addEventListener("pointerdown", event => {
+      if (drag || !event.isPrimary || event.button !== 0) return;
+      divider.setPointerCapture(event.pointerId);
+      drag = { pair: measure(), x: event.clientX, pointerId: event.pointerId };
+      divider.classList.add("is-active");
+      els.grid.classList.add("is-resizing");
+    });
+    divider.addEventListener("pointermove", event => {
+      if (drag?.pointerId === event.pointerId) resize(drag.pair, event.clientX - drag.x);
+    });
+    divider.addEventListener("pointerup", event => {
+      if (drag?.pointerId === event.pointerId) resize(drag.pair, event.clientX - drag.x);
+    });
+    divider.addEventListener("pointercancel", event => {
+      if (drag?.pointerId === event.pointerId) resize(drag.pair, 0);
+    });
+    divider.addEventListener("lostpointercapture", event => {
+      if (drag?.pointerId !== event.pointerId) return;
+      drag = null;
+      divider.classList.remove("is-active");
+      els.grid.classList.remove("is-resizing");
+      scheduleSessionSave();
+    });
+    divider.addEventListener("keydown", event => {
+      if (drag || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+      event.preventDefault();
+      const pair = measure();
+      const step = event.shiftKey ? 24 : 8;
+      const delta = { ArrowLeft: -step, ArrowRight: step, Home: pair.min, End: pair.max }[event.key];
+      resize(pair, delta);
+      scheduleSessionSave();
+    });
+    describe(measure(), 0);
+    return divider;
   }
 
   /* =========================================================
@@ -1393,6 +1546,8 @@
     lockLayout.setAttribute("aria-pressed", String(isLocked));
     lockLayout.textContent = isLocked ? "Unlock layout" : "Lock layout";
     resizePanel.hidden = !isLocked;
+    els.aspectCheckbox.disabled = isLocked;
+    els.aspectCheckbox.checked = isLocked || maintainAspect;
     if (!isLocked) return;
 
     const eligibleIds = new Set(layout.rows.filter(row => row.length > 1).flat());
@@ -1404,13 +1559,18 @@
       resizeTile.replaceChildren(...eligible.map(item => new Option(imageName(item), item.id)));
     }
     resizeTile.disabled = resizeWeight.disabled = !selected;
-    resetSizes.disabled = !eligible.some(item => item.resizeWeight && item.resizeWeight !== 1);
     resizeTile.value = selected ? String(selected.id) : "";
+    updateResizeValues();
+    document.getElementById("resizeHint").textContent = selected
+      ? "Drag a shared edge or use the arrow keys on its handle."
+      : "A row needs at least two tiles to adjust their relative widths.";
+  }
+
+  function updateResizeValues() {
+    const selected = items.find(item => item.id === selectedResizeId);
     resizeWeight.value = String(Math.round((selected?.resizeWeight || 1) * 100));
     resizeValue.textContent = resizeWeight.value + "%";
-    document.getElementById("resizeHint").textContent = selected
-      ? "Other tiles in this row adjust as you resize."
-      : "A row needs at least two tiles to adjust their relative widths.";
+    resetSizes.disabled = !items.some(item => item.resizeWeight && item.resizeWeight !== 1);
   }
 
   lockLayout.addEventListener("click", () => {
@@ -1622,7 +1782,7 @@
         id: rec.id,
         file: null,
         fileName: rec.fileName,
-        resizeWeight: Math.min(2, Math.max(.5, Number(rec.resizeWeight) || 1)),
+        resizeWeight: Math.min(MAX_RESIZE_WEIGHT, Math.max(MIN_RESIZE_WEIGHT, Number(rec.resizeWeight) || 1)),
         fileType: rec.fileType || "image/jpeg",
         url: rec.url,
         naturalW: rec.naturalW,
@@ -2380,20 +2540,20 @@
     return (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
   }
 
-  // Belt-and-braces: ResizeObserver catches container-level changes
-  // (sidebar toggles, zoom) and window "resize" catches everything
-  // else — both call the same idempotent render/re-layout functions.
+  function renderOnWidthChange() {
+    if (currentView === "editor" && items.length && editorWidth() !== lastGridWidth) render();
+  }
+
   if (typeof ResizeObserver !== "undefined") {
-    new ResizeObserver(debounce(() => {
-      if (currentView === "editor" && items.length) render();
-    }, 120)).observe(els.gridWrap);
+    // A change in row height should not replace a divider that owns pointer capture.
+    new ResizeObserver(debounce(renderOnWidthChange, 120)).observe(els.gridWrap);
 
     new ResizeObserver(debounce(() => {
       if (!els.previewOverlay.hidden) renderPreviewContent();
     }, 120)).observe(els.previewScroll);
   }
   window.addEventListener("resize", debounce(() => {
-    if (currentView === "editor" && items.length) render();
+    renderOnWidthChange();
     if (!els.previewOverlay.hidden) renderPreviewContent();
     if (!els.shareStoryOverlay.hidden) buildShareStoryPreview();
   }, 150));
