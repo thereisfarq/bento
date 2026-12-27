@@ -372,6 +372,12 @@
   .tile.cropped img { object-fit: cover; }
 
   .tile.dragging { opacity: 0.35; }
+  .tile.resize-selected { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .resize-panel { width: min(94%, 64rem); margin: .5rem auto 1rem; }
+  .resize-panel:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1rem; }
+  .resize-panel label { display: flex; align-items: center; gap: .5rem; font-size: .8rem; }
+  .resize-panel select { max-width: min(14rem, 50vw); font: inherit; }
+  .resize-panel input { width: min(9rem, 42vw); accent-color: var(--accent); }
   .tile.drop-target::after {
     content: "";
     position: absolute;
@@ -513,6 +519,11 @@
 
   .preview-canvas { position: relative; }
   .preview-canvas .tile { transition: none; }
+  .preview-spec { width: 100%; margin: 0; text-align: center; font-size: .82rem; }
+  .preview-controls { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: .75rem; width: 100%; }
+  .preview-controls label { display: flex; align-items: center; gap: .4rem; font-size: .82rem; }
+  .preview-controls select, .preview-controls input { accent-color: var(--accent); }
+  .preview-controls select { font: inherit; }
 
   .preview-exportbar {
     display: flex;
@@ -743,7 +754,7 @@
 
   <header class="topbar">
     <div class="topbar-left">
-      <a class="farq-outpost" href="https://thereisfarq.github.io/#tools" aria-label="All tools at Farq Outpost"><span>Farq Outpost | All Tools</span><span class="outpost-arrow" aria-hidden="true">↗</span></a>
+      <a class="farq-outpost" href="https://www.thereisfarq.in/outpost/#tools" aria-label="Back to The Desk"><span>Back to The Desk</span><span class="outpost-arrow" aria-hidden="true">↗</span></a>
       <button class="logo" id="logoHomeBtn" type="button" aria-label="BENTO home"><img src="bento-logo.svg" alt="BENTO" /></button>
       <button class="topbar-icon-btn" id="infoBtn" type="button" aria-label="How bento grids work">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="9.25"/><path d="M12 11v5.5" stroke-linecap="round"/><circle cx="12" cy="7.6" r="0.9" fill="currentColor" stroke="none"/></svg>
@@ -815,8 +826,16 @@
             <label for="radiusSlider">Corners</label>
             <input type="range" id="radiusSlider" min="0" max="40" step="1" value="10" aria-label="Tile corner radius">
           </div>
+          <button class="btn btn-ghost" id="lockLayout" type="button" aria-pressed="false">Lock layout</button>
           <button class="btn btn-primary" id="previewBtn">Preview</button>
         </div>
+      </div>
+      <div class="resize-panel" id="resizePanel" hidden>
+        <label>Tile <select id="resizeTile"></select></label>
+        <label>Relative width <input id="resizeWeight" type="range" min="50" max="200" value="100"></label>
+        <output id="resizeValue" for="resizeWeight">100%</output>
+        <button type="button" class="btn btn-ghost" id="resetSizes">Reset sizing</button>
+        <span id="resizeHint"></span>
       </div>
       <div class="grid-wrap">
         <div class="grid" id="grid"></div>
@@ -849,6 +868,13 @@
     </div>
   </div>
   <div class="preview-exportbar">
+    <div class="preview-controls">
+      <label>Output width <select id="exportWidth"><option value="1200">1200 px</option><option value="1600" selected>1600 px</option><option value="2400">2400 px</option><option value="3200">3200 px</option></select></label>
+      <label>Padding <select id="exportPadding"><option value="0">None</option><option value="20">Small</option><option value="40" selected>Medium</option><option value="64">Large</option></select></label>
+      <label>Background <input type="color" id="exportBackground" value="#412833"></label>
+      <label><input type="checkbox" id="exportBranding"> Include Bento credit</label>
+    </div>
+    <p id="exportSpec" class="preview-spec" role="status"></p>
     <button class="btn" id="exportSvgBtn" type="button">Export SVG</button>
     <button class="btn" id="exportPdfBtn" type="button">Export PDF</button>
     <button class="btn btn-primary" id="exportPngBtn" type="button">Export PNG</button>
@@ -882,7 +908,6 @@
   const GAP = 10;               // px, both within the grid and export
   const MAX_CANVAS_W = 1200;    // grid / export canvas caps out here
   const BAR_H = 88;             // branded bottom bar height, baked into exports
-  const PAD = 40;               // outer padding around the preview/export canvas
   const DEFAULT_RADIUS = 10;    // default tile corner radius, user-adjustable
   const SESSION_KEY = "bento_session_v1"; // sessionStorage token for the active tab session
   const SESSION_MAX_EDGE = 1200; // downscale cap for autosaved thumbnails
@@ -915,8 +940,20 @@
   // items: ordered array of { id, file, url, naturalW, naturalH, aspectClass, overrideType, _img }
   let items = [];
   let nextId = 1;
+  let lockedRows = null;
+  let selectedResizeId = null;
+  const lockLayout = document.getElementById("lockLayout");
+  const resizePanel = document.getElementById("resizePanel");
+  const resizeTile = document.getElementById("resizeTile");
+  const resizeWeight = document.getElementById("resizeWeight");
+  const resizeValue = document.getElementById("resizeValue");
+  const resetSizes = document.getElementById("resetSizes");
+  const imageName = item => item.file?.name || item.fileName || "Restored image";
   let currentView = "landing"; // "landing" | "editor"
-  let previewState = { outerWidth: 0, innerWidth: 0, layout: null };
+  const exportWidth = document.getElementById("exportWidth");
+  const exportPadding = document.getElementById("exportPadding");
+  const exportBackground = document.getElementById("exportBackground");
+  const exportBranding = document.getElementById("exportBranding");
   let cornerRadius = DEFAULT_RADIUS;
   let maintainAspect = true; // unchecking lets a pinned wide/tall tile crop to a canonical shape
 
@@ -1025,8 +1062,8 @@
     return item.naturalW / item.naturalH;
   }
 
-  function computeJustifiedLayout(orderedItems, containerWidth) {
-    const result = { placed: [], canvasWidth: containerWidth, canvasHeight: 0 };
+  function computeJustifiedLayout(orderedItems, containerWidth, rowLock = lockedRows) {
+    const result = { placed: [], rows: [], canvasWidth: containerWidth, canvasHeight: 0 };
     if (!orderedItems.length || containerWidth <= 0) return result;
 
     const typeMap = getEffectiveTypes(orderedItems);
@@ -1040,10 +1077,12 @@
     // simply resizes to fit together rather than leaving a gap or cropping.
     // The pairing only "sticks" while the two items remain adjacent in the
     // array — later reorders that separate them let it lapse naturally.
-    const rows = [];
+    const itemsById = new Map(orderedItems.map(item => [item.id, item]));
+    const rows = (rowLock || []).map(row => row.map(id => itemsById.get(id)).filter(Boolean)).filter(row => row.length);
+    const lockedIds = new Set(rows.flat().map(item => item.id));
     let currentRow = [];
     let currentClaim = 0;
-    orderedItems.forEach(item => {
+    orderedItems.filter(item => !lockedIds.has(item.id)).forEach(item => {
       const c = claimWidth(item);
       if (currentRow.length === 0) {
         currentRow = [item];
@@ -1069,15 +1108,19 @@
     // true aspect ratios sum to exactly containerWidth. Zero gaps,
     // guaranteed by construction; total canvas height falls out of
     // summing these variable row heights.
+    result.rows = rows.map(row => row.map(item => item.id));
     let y = 0;
     rows.forEach(row => {
       const aspects = row.map(item => effectiveAspect(item));
       const totalAspect = aspects.reduce((a, b) => a + b, 0);
       const totalGaps = GAP * (row.length - 1);
-      const rowHeight = (containerWidth - totalGaps) / totalAspect;
+      const fillWidth = containerWidth - totalGaps;
+      const rowHeight = fillWidth / totalAspect;
+      const weights = aspects.map((aspect, i) => aspect * (rowLock ? row[i].resizeWeight || 1 : 1));
+      const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
       let x = 0;
       row.forEach((item, i) => {
-        const w = rowHeight * aspects[i];
+        const w = fillWidth * weights[i] / totalWeight;
         result.placed.push({
           id: item.id, x, y, w, h: rowHeight, type: typeMap.get(item.id),
           cropped: isForcedCrop(item),
@@ -1109,6 +1152,7 @@
     tile.style.top = pos.y + "px";
     tile.style.width = pos.w + "px";
     tile.style.height = pos.h + "px";
+    if (lockedRows && opts.interactive && item.id === selectedResizeId) tile.classList.add("resize-selected");
 
     const img = document.createElement("img");
     img.src = item.url;
@@ -1129,11 +1173,11 @@
       handle.className = "icon-btn drag-handle";
       handle.title = "Drag to reorder";
       handle.innerHTML = dragIconSvg();
-      topRow.appendChild(handle);
+      if (!lockedRows) topRow.appendChild(handle);
 
       const removeBtn = document.createElement("button");
       removeBtn.className = "icon-btn remove";
-      removeBtn.title = "Remove " + item.file.name;
+      removeBtn.title = "Remove " + imageName(item);
       removeBtn.setAttribute("aria-label", removeBtn.title + " · image " + (items.indexOf(item) + 1));
       removeBtn.innerHTML = closeIconSvg();
       removeBtn.addEventListener("click", (e) => {
@@ -1160,14 +1204,14 @@
         item.overrideType = (item.overrideType === "hero") ? null : nextType(opts.type);
         render();
       });
-      bottomRow.appendChild(cycleBtn);
+      if (!lockedRows) bottomRow.appendChild(cycleBtn);
       bottomRow.appendChild(document.createElement("span"));
 
       overlay.appendChild(topRow);
       overlay.appendChild(bottomRow);
       tile.appendChild(overlay);
 
-      wireDragEvents(tile, handle, item.id);
+      if (!lockedRows) wireDragEvents(tile, handle, item.id);
     }
 
     return tile;
@@ -1211,13 +1255,20 @@
     if (!hasItems) {
       els.grid.innerHTML = "";
       els.grid.style.height = "0px";
+      lockLayout.disabled = true;
+      resizePanel.hidden = true;
       return;
     }
 
     els.imageCount.textContent = items.length + (items.length === 1 ? " image" : " images");
 
     const containerWidth = Math.min(els.grid.clientWidth || 0, MAX_CANVAS_W) || Math.min(els.gridWrap.clientWidth - 4, MAX_CANVAS_W);
-    const layout = computeJustifiedLayout(items, containerWidth);
+    const referenceWidth = lockedRows ? MAX_CANVAS_W - Number(exportPadding.value) * 2 : containerWidth;
+    const layout = computeJustifiedLayout(items, referenceWidth);
+    const scale = containerWidth / referenceWidth;
+    if (lockedRows) lockedRows = layout.rows;
+    updateResizeControls(layout);
+
 
     // the corner-radius slider is calibrated against the full MAX_CANVAS_W
     // export size; on a narrow phone the live grid renders much smaller
@@ -1225,12 +1276,13 @@
     // on-screen than it will in the actual exported file. Scoping a scaled
     // --radius to just this container keeps what you see honest.
     els.grid.style.setProperty("--radius", (cornerRadius * Math.min(1, containerWidth / MAX_CANVAS_W)) + "px");
-    els.grid.style.height = layout.canvasHeight + "px";
+    els.grid.style.height = (layout.canvasHeight * scale) + "px";
     els.grid.innerHTML = "";
     for (const p of layout.placed) {
       const item = items.find(it => it.id === p.id);
       if (!item) continue;
-      const tile = buildTileEl(item, p, { interactive: true, type: p.type });
+      const tile = buildTileEl(item, { ...p, x: p.x * scale, y: p.y * scale, w: p.w * scale, h: p.h * scale },
+        { interactive: true, type: p.type });
       els.grid.appendChild(tile);
     }
   }
@@ -1335,20 +1387,69 @@
     });
   }
 
+  function updateResizeControls(layout) {
+    const isLocked = Boolean(lockedRows);
+    lockLayout.disabled = false;
+    lockLayout.setAttribute("aria-pressed", String(isLocked));
+    lockLayout.textContent = isLocked ? "Unlock layout" : "Lock layout";
+    resizePanel.hidden = !isLocked;
+    if (!isLocked) return;
+
+    const eligibleIds = new Set(layout.rows.filter(row => row.length > 1).flat());
+    const eligible = items.filter(item => eligibleIds.has(item.id));
+    const selected = eligible.find(item => item.id === selectedResizeId) || eligible[0];
+    selectedResizeId = selected?.id ?? null;
+    const oldOptions = [...resizeTile.options].map(option => Number(option.value));
+    if (oldOptions.length !== eligible.length || eligible.some((item, i) => item.id !== oldOptions[i])) {
+      resizeTile.replaceChildren(...eligible.map(item => new Option(imageName(item), item.id)));
+    }
+    resizeTile.disabled = resizeWeight.disabled = !selected;
+    resetSizes.disabled = !eligible.some(item => item.resizeWeight && item.resizeWeight !== 1);
+    resizeTile.value = selected ? String(selected.id) : "";
+    resizeWeight.value = String(Math.round((selected?.resizeWeight || 1) * 100));
+    resizeValue.textContent = resizeWeight.value + "%";
+    document.getElementById("resizeHint").textContent = selected
+      ? "Other tiles in this row adjust as you resize."
+      : "A row needs at least two tiles to adjust their relative widths.";
+  }
+
+  lockLayout.addEventListener("click", () => {
+    if (lockedRows) {
+      lockedRows = null;
+    } else {
+      lockedRows = computeJustifiedLayout(items, els.grid.clientWidth || MAX_CANVAS_W, null).rows;
+    }
+    render();
+  });
+  resizeTile.addEventListener("change", () => {
+    selectedResizeId = Number(resizeTile.value);
+    render();
+  });
+  resizeWeight.addEventListener("input", () => {
+    const selected = items.find(item => item.id === selectedResizeId);
+    if (!selected) return;
+    selected.resizeWeight = Number(resizeWeight.value) / 100;
+    render();
+  });
+  resetSizes.addEventListener("click", () => {
+    items.forEach(item => { item.resizeWeight = 1; });
+    render();
+  });
+
   function renderImageOrder() {
     const list = document.getElementById("imageOrder");
     list.replaceChildren();
     items.forEach((item, index) => {
       const row = document.createElement("li");
-      row.textContent = item.file.name + " ";
+      row.textContent = imageName(item) + " ";
       list.appendChild(row);
       [-1, 1].forEach(direction => {
         const button = document.createElement("button");
         button.type = "button";
         button.className = "btn btn-ghost";
         button.textContent = direction < 0 ? "Move earlier" : "Move later";
-        button.setAttribute("aria-label", button.textContent + " · " + item.file.name + " · image " + (index + 1));
-        button.disabled = !items[index + direction];
+        button.setAttribute("aria-label", button.textContent + " · " + imageName(item) + " · image " + (index + 1));
+        button.disabled = Boolean(lockedRows) || !items[index + direction];
         button.addEventListener("click", () => {
           swapItems(item.id, items[index + direction].id);
           const nextRow = list.children[index + direction];
@@ -1439,6 +1540,7 @@
   function clearAll() {
     items.forEach(it => URL.revokeObjectURL(it.url));
     items = [];
+    lockedRows = null;
     try { sessionStorage.removeItem(SESSION_KEY); } catch (_) {}
     render();
   }
@@ -1493,10 +1595,12 @@
           overrideType: it.overrideType || null,
           keepWithId: it.keepWithId || null,
           fileType: (it.file && it.file.type) || it.fileType || "image/jpeg",
+          fileName: imageName(it),
+          resizeWeight: it.resizeWeight || 1,
         });
       }
       sessionStorage.setItem(SESSION_KEY, JSON.stringify({
-        v: 1, cornerRadius, maintainAspect, currentView, items: serialized,
+        v: 1, cornerRadius, maintainAspect, currentView, lockedRows, items: serialized,
       }));
     } catch (_) {
       // quota exceeded or storage unavailable — autosave is best-effort only
@@ -1517,6 +1621,8 @@
       return {
         id: rec.id,
         file: null,
+        fileName: rec.fileName,
+        resizeWeight: Math.min(2, Math.max(.5, Number(rec.resizeWeight) || 1)),
         fileType: rec.fileType || "image/jpeg",
         url: rec.url,
         naturalW: rec.naturalW,
@@ -1528,6 +1634,7 @@
         _sessionThumb: rec.url,
       };
     });
+    if (Array.isArray(data.lockedRows) && data.lockedRows.every(Array.isArray)) lockedRows = data.lockedRows;
     nextId = maxId + 1;
     if (typeof data.cornerRadius === "number") cornerRadius = data.cornerRadius;
     if (typeof data.maintainAspect === "boolean") maintainAspect = data.maintainAspect;
@@ -1538,32 +1645,44 @@
   /* =========================================================
      PREVIEW
      ========================================================= */
-  function renderPreviewContent() {
-    const available = els.previewScroll.clientWidth - 48;
-    const outerWidth = Math.max(240, Math.min(available, MAX_CANVAS_W));
-    const innerWidth = Math.max(100, outerWidth - PAD * 2);
+  function exportLayout() {
+    const padding = Number(exportPadding.value);
+    const innerWidth = MAX_CANVAS_W - padding * 2;
     const layout = computeJustifiedLayout(items, innerWidth);
-    previewState = { outerWidth, innerWidth, layout };
+    const brandHeight = exportBranding.checked ? BAR_H : 0;
+    const height = layout.canvasHeight + brandHeight + padding * 2;
+    const width = Number(exportWidth.value);
+    const scale = width / MAX_CANVAS_W;
+    return { padding, innerWidth, layout, brandHeight, height, width, scale,
+      pixelHeight: Math.round(height * scale), background: exportBackground.value };
+  }
 
-    const totalHeight = PAD + layout.canvasHeight + BAR_H + PAD;
-    els.previewCanvas.style.width = outerWidth + "px";
-    els.previewCanvas.style.height = totalHeight + "px";
-    // same proportional-radius correction as the editor grid, so a small
-    // mobile preview still matches what the full-size export will look like
-    els.previewCanvas.style.setProperty("--radius", (cornerRadius * Math.min(1, outerWidth / MAX_CANVAS_W)) + "px");
+  function renderPreviewContent() {
+    const { padding, innerWidth, layout, brandHeight, height, width, pixelHeight, background } = exportLayout();
+    const available = Math.max(1, els.previewScroll.clientWidth - 48);
+    els.previewCanvas.style.width = MAX_CANVAS_W + "px";
+    els.previewCanvas.style.height = height + "px";
+    els.previewCanvas.style.zoom = Math.min(1, available / MAX_CANVAS_W);
+    els.previewCanvas.style.backgroundColor = background;
+    els.previewCanvas.style.setProperty("--radius", cornerRadius + "px");
+    const restored = items.some(item => !item.file);
+    document.getElementById("exportSpec").textContent = width + " × " + pixelHeight +
+      " px · PDF uses a 96 dpi page size" + (restored ? " · Restored images use cached previews." : "");
     els.previewCanvas.innerHTML = "";
 
     layout.placed.forEach(p => {
       const item = items.find(it => it.id === p.id);
       if (!item) return;
-      const tile = buildTileEl(item, { ...p, x: p.x + PAD, y: p.y + PAD }, { interactive: false });
+      const tile = buildTileEl(item, { ...p, x: p.x + padding, y: p.y + padding }, { interactive: false });
       els.previewCanvas.appendChild(tile);
     });
 
+    if (!brandHeight) return;
     const bar = document.createElement("div");
     bar.className = "brand-bar";
-    bar.style.left = PAD + "px";
-    bar.style.top = (PAD + layout.canvasHeight) + "px";
+    bar.style.left = padding + "px";
+    bar.style.top = (padding + layout.canvasHeight) + "px";
+    bar.style.background = "transparent";
     bar.style.width = innerWidth + "px";
     bar.style.height = BAR_H + "px";
     bar.innerHTML = '<span class="brand-bar-text">Made by thereisfarq</span><img class="brand-bar-logo" src="bento-logo.svg" alt="BENTO" />';
@@ -1686,22 +1805,28 @@
     ctx.drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh);
   }
 
+  function drawImageContain(ctx, img, dx, dy, dw, dh) {
+    const width = img.naturalWidth || img.width;
+    const height = img.naturalHeight || img.height;
+    const scale = Math.min(dw / width, dh / height);
+    const w = width * scale;
+    const h = height * scale;
+    ctx.drawImage(img, dx + (dw - w) / 2, dy + (dh - h) / 2, w, h);
+  }
+
   // onProgress(0..1) reports genuine per-image progress, not a fake timer —
   // reserves the tail of the range for the brand bar / encode / download
   // steps that follow, which run fast but aren't zero-cost.
   async function buildExportCanvas(onProgress) {
-    const outerWidth = previewState.outerWidth || MAX_CANVAS_W;
-    const innerWidth = previewState.innerWidth || Math.max(100, outerWidth - PAD * 2);
-    const layout = previewState.layout || computeJustifiedLayout(items, innerWidth);
-    const scale = Math.max(1, 1600 / outerWidth);
-    const gridH = layout.canvasHeight;
-    const totalH = PAD + gridH + BAR_H + PAD;
-
+    const { padding, layout, innerWidth, width, pixelHeight, scale, background, brandHeight } = exportLayout();
+    if (pixelHeight > 16384 || width * pixelHeight > 32_000_000) {
+      throw new Error("This board is too tall to export at this width. Use a smaller output width or export SVG.");
+    }
     const canvas = document.createElement("canvas");
-    canvas.width = Math.round(outerWidth * scale);
-    canvas.height = Math.round(totalH * scale);
+    canvas.width = width;
+    canvas.height = pixelHeight;
     const ctx = canvas.getContext("2d");
-    ctx.fillStyle = "#412833";
+    ctx.fillStyle = background;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
     const total = layout.placed.length || 1;
@@ -1710,20 +1835,22 @@
       const item = items.find(it => it.id === p.id);
       if (!item) continue;
       const img = await getLoadedImage(item);
-      const dx = (p.x + PAD) * scale, dy = (p.y + PAD) * scale, dw = p.w * scale, dh = p.h * scale;
+      const dx = (p.x + padding) * scale, dy = (p.y + padding) * scale, dw = p.w * scale, dh = p.h * scale;
       // full source image, scaled (never cropped) into its own box,
       // offset by the outer padding, clipped to the user's corner radius
       ctx.save();
       roundedRectPath(ctx, dx, dy, dw, dh, cornerRadius * scale);
       ctx.clip();
+      ctx.fillStyle = "#523743";
+      ctx.fillRect(dx, dy, dw, dh);
       if (p.cropped) drawImageCover(ctx, img, dx, dy, dw, dh);
-      else ctx.drawImage(img, dx, dy, dw, dh);
+      else drawImageContain(ctx, img, dx, dy, dw, dh);
       ctx.restore();
       done++;
       if (onProgress) onProgress(0.08 + (done / total) * 0.62);
     }
 
-    await drawBrandBar(ctx, PAD * scale, innerWidth * scale, (PAD + gridH) * scale, BAR_H * scale);
+    if (brandHeight) await drawBrandBar(ctx, padding * scale, innerWidth * scale, (padding + layout.canvasHeight) * scale, brandHeight * scale);
     if (onProgress) onProgress(0.74);
     return canvas;
   }
@@ -1779,15 +1906,10 @@
 
   async function exportSVG(onProgress) {
     if (!items.length) return;
-    const outerWidth = previewState.outerWidth || MAX_CANVAS_W;
-    const innerWidth = previewState.innerWidth || Math.max(100, outerWidth - PAD * 2);
-    const layout = previewState.layout || computeJustifiedLayout(items, innerWidth);
-    const gridH = layout.canvasHeight;
-    const W = Math.round(outerWidth), H = Math.round(PAD + gridH + BAR_H + PAD);
-
+    const { padding, layout, innerWidth, width, pixelHeight, height, background, brandHeight } = exportLayout();
     const parts = [];
-    parts.push('<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '">');
-    parts.push('<rect width="100%" height="100%" fill="#412833"/>');
+    parts.push('<svg xmlns="http://www.w3.org/2000/svg" width="' + width + '" height="' + pixelHeight + '" viewBox="0 0 ' + MAX_CANVAS_W + ' ' + height + '">');
+    parts.push('<rect width="100%" height="100%" fill="' + background + '"/>');
     const total = layout.placed.length || 1;
     let done = 0;
     for (const p of layout.placed) {
@@ -1795,18 +1917,19 @@
       if (!item) continue;
       const dataUrl = await imageToDataURL(item);
       const clipId = "clip" + p.id;
-      const x = p.x + PAD, y = p.y + PAD;
+      const x = p.x + padding, y = p.y + padding;
       // "slice" = cover/crop for a forced-shape tile (aspect-lock off);
       // "meet" = contain/letterbox, which for a normal tile is a no-op
       // since the box already matches the image's own aspect ratio
       const fit = p.cropped ? "xMidYMid slice" : "xMidYMid meet";
       parts.push('<clipPath id="' + clipId + '"><rect x="' + x + '" y="' + y + '" width="' + p.w + '" height="' + p.h + '" rx="' + cornerRadius + '"/></clipPath>');
+      parts.push('<rect x="' + x + '" y="' + y + '" width="' + p.w + '" height="' + p.h + '" fill="#523743" clip-path="url(#' + clipId + ')"/>');
       parts.push('<image href="' + dataUrl + '" x="' + x + '" y="' + y + '" width="' + p.w + '" height="' + p.h +
         '" preserveAspectRatio="' + fit + '" clip-path="url(#' + clipId + ')"/>');
       done++;
       if (onProgress) onProgress(0.08 + (done / total) * 0.62);
     }
-    parts.push(await buildBrandBarSVG(PAD, innerWidth, PAD + gridH, BAR_H));
+    if (brandHeight) parts.push(await buildBrandBarSVG(padding, innerWidth, padding + layout.canvasHeight, brandHeight));
     parts.push("</svg>");
     if (onProgress) onProgress(0.85);
 
@@ -1828,6 +1951,7 @@
     const doc = new jsPDF({
       orientation: canvas.width >= canvas.height ? "landscape" : "portrait",
       unit: "px",
+      hotfixes: ["px_scaling"],
       format: [canvas.width, canvas.height],
     });
     doc.addImage(canvas.toDataURL("image/png"), "PNG", 0, 0, canvas.width, canvas.height);
@@ -1995,7 +2119,7 @@
         roundedRectPath(ctx, dx, dy, dw, dh, 6 * scale);
         ctx.clip();
         if (p.cropped) drawImageCover(ctx, img, dx, dy, dw, dh);
-        else ctx.drawImage(img, dx, dy, dw, dh);
+        else drawImageContain(ctx, img, dx, dy, dw, dh);
         ctx.restore();
         done++;
         if (onProgress) onProgress(0.1 + (done / total) * 0.55);
@@ -2202,9 +2326,7 @@
       const containerWidth = Math.min(els.grid.clientWidth || 0, MAX_CANVAS_W) || Math.min(els.gridWrap.clientWidth - 4, MAX_CANVAS_W);
       els.grid.style.setProperty("--radius", (cornerRadius * Math.min(1, containerWidth / MAX_CANVAS_W)) + "px");
     }
-    if (!els.previewOverlay.hidden && previewState.outerWidth) {
-      els.previewCanvas.style.setProperty("--radius", (cornerRadius * Math.min(1, previewState.outerWidth / MAX_CANVAS_W)) + "px");
-    }
+    if (!els.previewOverlay.hidden) renderPreviewContent();
     scheduleSessionSave();
   });
 
@@ -2232,6 +2354,10 @@
   }
 
   els.clearAllBtn.addEventListener("click", clearAll);
+  exportPadding.addEventListener("input", () => { if (lockedRows) render(); });
+  [exportWidth, exportPadding, exportBackground, exportBranding].forEach(control => {
+    control.addEventListener("input", renderPreviewContent);
+  });
   els.previewBtn.addEventListener("click", openPreview);
   els.closePreviewBtn.addEventListener("click", closePreview);
   els.exportPngBtn.addEventListener("click", () => runExport(els.exportPngBtn, "PNG", exportPNG));
