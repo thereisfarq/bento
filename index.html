@@ -390,7 +390,6 @@
   }
   .grid.is-resizing { cursor: ew-resize; user-select: none; }
   .grid.is-resizing .tile { transition: none; }
-  .grid.is-resizing.is-resizing-row { cursor: ns-resize; }
 
   .tile-divider {
     position: absolute;
@@ -466,6 +465,33 @@
     .row-divider { height: 30px; }
   }
 
+  .corner-divider {
+    position: absolute;
+    z-index: 5;
+    width: 26px;
+    height: 26px;
+    transform: translate(-50%, -50%);
+    touch-action: none;
+    cursor: nwse-resize;
+  }
+  .corner-divider[data-corner="top-right"], .corner-divider[data-corner="bottom-left"] { cursor: nesw-resize; }
+  .corner-divider::after {
+    content: "";
+    position: absolute;
+    inset: 50% auto auto 50%;
+    width: 9px;
+    height: 9px;
+    transform: translate(-50%, -50%);
+    border-radius: 2px;
+    background: var(--accent);
+    border: 1px solid var(--bg);
+    pointer-events: none;
+  }
+  .corner-divider.is-active::after, .corner-divider:hover::after { background: var(--fg); }
+  @media (pointer: coarse) {
+    .corner-divider { width: 32px; height: 32px; }
+  }
+
   .resize-panel { width: min(94%, 64rem); margin: .5rem auto 1rem; }
   .resize-panel:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1rem; }
   .resize-panel label { display: flex; align-items: center; gap: .5rem; font-size: .8rem; }
@@ -539,6 +565,9 @@
 
   .tile:hover .tile-overlay,
   .tile:focus-within .tile-overlay { opacity: 1; }
+  @media (hover: none) {
+    .tile-overlay { opacity: 1; background: none; }
+  }
 
   .tile-row {
     display: flex;
@@ -1368,9 +1397,10 @@
 
       const handle = document.createElement("span");
       handle.className = "icon-btn drag-handle";
-      handle.title = "Drag to reorder";
+      handle.title = "Drag to reorder " + imageName(item);
       handle.innerHTML = dragIconSvg();
-      if (!lockedRows) topRow.appendChild(handle);
+      tile.dataset.sizeLocked = String(Boolean(item.sizeLocked));
+      if (!item.sizeLocked) topRow.appendChild(handle);
 
       const removeBtn = document.createElement("button");
       removeBtn.className = "icon-btn remove";
@@ -1443,9 +1473,8 @@
           }
         });
         tile.appendChild(lock);
-      } else {
-        wireDragEvents(tile, handle, item.id);
       }
+      if (!item.sizeLocked) wireDragEvents(tile, handle, item.id);
     }
 
     return tile;
@@ -1664,7 +1693,8 @@
     els.grid.style.setProperty("--radius", (cornerRadius * Math.min(1, containerWidth / MAX_CANVAS_W)) + "px");
     els.grid.style.height = (layout.canvasHeight * scale) + "px";
     els.grid.style.backgroundColor = exportBackground.value;
-    els.grid.classList.remove("is-resizing", "is-resizing-row");
+    els.grid.classList.remove("is-resizing");
+    els.grid.style.removeProperty("cursor");
     els.grid.replaceChildren();
     const tilesById = new Map();
     for (const p of layout.placed) {
@@ -1722,6 +1752,8 @@
       height: { start: "y", size: "h", crossStart: "x", crossSize: "w", sides: ["top", "bottom"] }
     };
     const handles = [];
+    const corners = [];
+    const readFrames = () => new Map([...tiles].map(([id, node]) => [id, readTileFrame(node)]));
 
     function positionHandles() {
       const tile = readTileFrame(element);
@@ -1733,11 +1765,14 @@
         if (horizontal) handle.style.height = tile.h + "px";
         else handle.style.width = tile.w + "px";
       }
+      for (const { handle, xSide, ySide } of corners) {
+        handle.style.left = (tile.x + (xSide === 1 ? tile.w : 0)) + "px";
+        handle.style.top = (tile.y + (ySide === 1 ? tile.h : 0)) + "px";
+      }
     }
 
-    function measure(axis, side) {
+    function measure(axis, side, frames = readFrames()) {
       const { start, size, crossStart, crossSize } = axis;
-      const frames = new Map([...tiles].map(([id, node]) => [id, readTileFrame(node)]));
       const tile = frames.get(selected.id);
       const edge = side === 1 ? tile[start] + tile[size] : -tile[start];
       const near = rect => side === 1 ? rect[start] : -(rect[start] + rect[size]);
@@ -1779,10 +1814,9 @@
       handle.setAttribute("aria-valuetext", dimension(0) + (pair.axis === axes.width ? " pixels wide" : " pixels high"));
     }
 
-    function apply(pair, requestedDelta) {
+    function resolve(pair, requestedDelta) {
       const delta = Math.max(pair.min, Math.min(pair.max, requestedDelta));
-      if (delta === 0 && !pair.changed) return 0;
-      pair.changed = true;
+      if (!delta) return { frames: pair.frames, growth: 0 };
       const { start, size } = pair.axis;
       const growth = delta * pair.side;
       const next = new Map(pair.frames);
@@ -1793,7 +1827,18 @@
           : distance < .1 ? Math.max(growth, -expansion) : 0;
         next.set(id, { ...rect, [start]: rect[start] + (pair.side === 1 ? moved : 0), [size]: rect[size] - moved });
       }
+      return { frames: next, growth };
+    }
 
+    function apply(pair, requestedDelta) {
+      const result = resolve(pair, requestedDelta);
+      if (!result.growth && !pair.changed) return 0;
+      pair.changed = true;
+      paintFrames(result.frames);
+      return result.growth;
+    }
+
+    function paintFrames(next) {
       let height = 0;
       for (const [id, frame] of next) {
         const node = tiles.get(id);
@@ -1810,9 +1855,8 @@
       }
       els.grid.style.height = height + "px";
       positionHandles();
-      for (const { handle, axis, side } of handles) describe(handle, measure(axis, side));
+      for (const { handle, axis, side } of handles) describe(handle, measure(axis, side, next));
       updateResizeValues();
-      return growth;
     }
 
     for (const axis of Object.values(axes)) {
@@ -1833,6 +1877,35 @@
         els.grid.appendChild(handle);
       }
     }
+    for (const ySide of [-1, 1]) {
+      for (const xSide of [-1, 1]) {
+        const handle = document.createElement("div");
+        const corner = (ySide === -1 ? "top" : "bottom") + "-" + (xSide === -1 ? "left" : "right");
+        handle.className = "corner-divider";
+        handle.dataset.corner = corner;
+        handle.title = "Resize " + corner + " of " + imageName(selected);
+        // Edge separators provide the keyboard equivalent for both dimensions.
+        handle.setAttribute("aria-hidden", "true");
+        wireResizePointer(handle, event => {
+          const frames = readFrames();
+          const startX = event.clientX, startY = event.clientY;
+          let changed = false;
+          return {
+            move(pointer) {
+              const horizontal = resolve(measure(axes.width, xSide, frames), pointer.clientX - startX);
+              // Use the new horizontal spans to check vertical collisions.
+              const vertical = resolve(measure(axes.height, ySide, horizontal.frames), pointer.clientY - startY);
+              if (!horizontal.growth && !vertical.growth && !changed) return;
+              changed = true;
+              paintFrames(vertical.frames);
+            },
+            cancel() { if (changed) paintFrames(frames); }
+          };
+        }, xSide === ySide ? "nwse-resize" : "nesw-resize");
+        corners.push({ handle, xSide, ySide });
+        els.grid.appendChild(handle);
+      }
+    }
     positionHandles();
 
     return (dimension, target) => {
@@ -1843,37 +1916,51 @@
     };
   }
 
-  function wireDividerDrag(divider, measure, resize, vertical = false) {
+  function wireResizePointer(handle, begin, cursor) {
+    let gesture, pointerId;
+    handle.addEventListener("pointerdown", event => {
+      if (gesture || !event.isPrimary || event.button !== 0) return;
+      handle.setPointerCapture(event.pointerId);
+      pointerId = event.pointerId;
+      gesture = begin(event);
+      handle.classList.add("is-active");
+      els.grid.classList.add("is-resizing");
+      els.grid.style.cursor = cursor;
+    });
+    for (const type of ["pointermove", "pointerup"]) {
+      handle.addEventListener(type, event => {
+        if (event.pointerId === pointerId) gesture?.move(event);
+      });
+    }
+    handle.addEventListener("pointercancel", event => {
+      if (event.pointerId === pointerId) gesture?.cancel();
+    });
+    handle.addEventListener("lostpointercapture", event => {
+      if (event.pointerId !== pointerId) return;
+      gesture = null;
+      pointerId = null;
+      handle.classList.remove("is-active");
+      els.grid.classList.remove("is-resizing");
+      els.grid.style.removeProperty("cursor");
+      scheduleSessionSave();
+    });
+    return () => Boolean(gesture);
+  }
+
+  function wireDividerDrag(divider, measure, resize, vertical) {
     const coordinate = event => vertical ? event.clientY : event.clientX;
     const backward = vertical ? "ArrowUp" : "ArrowLeft";
     const forward = vertical ? "ArrowDown" : "ArrowRight";
-    let drag = null;
-    divider.addEventListener("pointerdown", event => {
-      if (drag || !event.isPrimary || event.button !== 0) return;
-      divider.setPointerCapture(event.pointerId);
-      drag = { pair: measure(), start: coordinate(event), pointerId: event.pointerId };
-      divider.classList.add("is-active");
-      els.grid.classList.add("is-resizing");
-      els.grid.classList.toggle("is-resizing-row", vertical);
-    });
-    divider.addEventListener("pointermove", event => {
-      if (drag?.pointerId === event.pointerId) resize(drag.pair, coordinate(event) - drag.start);
-    });
-    divider.addEventListener("pointerup", event => {
-      if (drag?.pointerId === event.pointerId) resize(drag.pair, coordinate(event) - drag.start);
-    });
-    divider.addEventListener("pointercancel", event => {
-      if (drag?.pointerId === event.pointerId) resize(drag.pair, 0);
-    });
-    divider.addEventListener("lostpointercapture", event => {
-      if (drag?.pointerId !== event.pointerId) return;
-      drag = null;
-      divider.classList.remove("is-active");
-      els.grid.classList.remove("is-resizing", "is-resizing-row");
-      scheduleSessionSave();
-    });
+    const isDragging = wireResizePointer(divider, event => {
+      const pair = measure();
+      const start = coordinate(event);
+      return {
+        move(pointer) { resize(pair, coordinate(pointer) - start); },
+        cancel() { resize(pair, 0); }
+      };
+    }, vertical ? "ns-resize" : "ew-resize");
     divider.addEventListener("keydown", event => {
-      if (drag || ![backward, forward, "Home", "End"].includes(event.key)) return;
+      if (isDragging() || ![backward, forward, "Home", "End"].includes(event.key)) return;
       event.preventDefault();
       const pair = measure();
       const step = event.shiftKey ? 24 : 8;
@@ -1883,111 +1970,98 @@
     });
   }
 
-  /* =========================================================
-     STEP D — reorder via native HTML5 drag & drop
-     Reordering just mutates the `items` array and re-renders;
-     computeJustifiedLayout() is re-run from scratch every time,
-     which is what guarantees zero empty space and untouched
-     aspect ratios no matter how the array gets shuffled.
-
-     Two drop zones per tile:
-       - center ("swap" zone) — drop an image directly on top of
-         another and the two simply trade places.
-       - edges ("insert" zone) — drop beside a tile's left/right/
-         top/bottom edge and the dragged image is removed and
-         re-inserted immediately before/after that tile, which is
-         how you ask the row-packer to try to seat them together.
-         The justified layout still decides per row whether they
-         actually fit shoulder-to-shoulder (resizing that row's
-         height so they do, whenever the combined width allows)
-         or spill to the next row — it never crops and never
-         leaves a gap either way.
-     ========================================================= */
-  // Pointer Events (not the old native HTML5 draggable="true" API) so this
-  // works identically for mouse AND touch — native HTML5 drag-and-drop
-  // largely doesn't fire from touch input on mobile browsers at all, which
-  // meant reordering was effectively dead on phones. A single pointerdown/
-  // move/up sequence on the drag handle now drives the same swap/insert
-  // zone logic on every device.
+  // The centre swaps two tiles. An edge inserts before or after its target.
   const EDGE_CLASSES = ["drop-target", "drop-target-left", "drop-target-right", "drop-target-top", "drop-target-bottom"];
-
   function clearDropIndicators() {
-    document.querySelectorAll(".tile." + EDGE_CLASSES.join(", .tile.")).forEach(t => t.classList.remove(...EDGE_CLASSES));
+    els.grid.querySelectorAll(".tile." + EDGE_CLASSES.join(", .tile.")).forEach(tile => tile.classList.remove(...EDGE_CLASSES));
   }
 
   function wireDragEvents(tile, handle, id) {
-    let active = false;   // pointer is down on the handle, watching for movement
-    let dragging = false; // moved past the threshold — an actual drag is underway
-    let pointerId = null;
-    let startX = 0, startY = 0;
-    let zoneInfo = null;
+    let drag = null;
+    let scrollFrame = 0;
 
-    function computeZone(clientX, clientY) {
+    function computeZone() {
       clearDropIndicators();
-      zoneInfo = null;
-      const under = document.elementFromPoint(clientX, clientY);
-      const targetTile = under ? under.closest(".tile") : null;
-      if (!targetTile || targetTile === tile || !els.grid.contains(targetTile)) return;
-      const targetId = Number(targetTile.dataset.id);
-      const rect = targetTile.getBoundingClientRect();
-      const dx = rect.width ? (clientX - rect.left) / rect.width : 0.5;
-      const dy = rect.height ? (clientY - rect.top) / rect.height : 0.5;
-      if (dx >= 0.28 && dx <= 0.72 && dy >= 0.28 && dy <= 0.72) {
-        targetTile.classList.add("drop-target");
-        zoneInfo = { targetId, mode: "swap" };
-      } else {
-        const distances = { left: dx, right: 1 - dx, top: dy, bottom: 1 - dy };
-        const edge = Object.keys(distances).reduce((a, b) => distances[a] <= distances[b] ? a : b);
-        targetTile.classList.add("drop-target-" + edge);
-        zoneInfo = { targetId, mode: "insert", edge };
+      const { x, y } = drag;
+      drag.zone = null;
+      const target = document.elementsFromPoint(x, y).map(node => node.closest(".tile"))
+        .find(node => node && els.grid.contains(node));
+      if (!target || target === tile || target.dataset.sizeLocked === "true") return;
+
+      const targetId = Number(target.dataset.id);
+      const rect = target.getBoundingClientRect();
+      const dx = (x - rect.left) / rect.width;
+      const dy = (y - rect.top) / rect.height;
+      if (dx >= .28 && dx <= .72 && dy >= .28 && dy <= .72) {
+        target.classList.add("drop-target");
+        drag.zone = { targetId };
+        return;
       }
+      const distances = { left: dx, right: 1 - dx, top: dy, bottom: 1 - dy };
+      const edge = Object.keys(distances).reduce((a, b) => distances[a] <= distances[b] ? a : b);
+      target.classList.add("drop-target-" + edge);
+      drag.zone = { targetId, edge };
     }
 
-    function onMove(e) {
-      if (e.pointerId !== pointerId) return;
-      if (!dragging) {
-        if (Math.hypot(e.clientX - startX, e.clientY - startY) < 6) return;
-        dragging = true;
-        tile.classList.add("dragging");
+    function scrollNearEdge() {
+      if (!drag?.moved || !tile.isConnected) return;
+      const margin = 56;
+      const delta = drag.y < margin ? (drag.y - margin) / 4 :
+        drag.y > innerHeight - margin ? (drag.y - innerHeight + margin) / 4 : 0;
+      if (delta) {
+        window.scrollBy(0, delta);
+        computeZone();
       }
-      e.preventDefault();
-      computeZone(e.clientX, e.clientY);
+      scrollFrame = requestAnimationFrame(scrollNearEdge);
     }
-    function finish(commit) {
-      if (dragging) {
-        tile.classList.remove("dragging");
-        clearDropIndicators();
-        if (commit && zoneInfo) {
-          if (zoneInfo.mode === "swap") swapItems(id, zoneInfo.targetId);
-          else insertAdjacent(id, zoneInfo.targetId, zoneInfo.edge);
-        }
-      }
-      try { handle.releasePointerCapture(pointerId); } catch (_) {}
-      handle.removeEventListener("pointermove", onMove);
-      handle.removeEventListener("pointerup", onUp);
-      handle.removeEventListener("pointercancel", onCancel);
-      active = false; dragging = false; pointerId = null; zoneInfo = null;
-    }
-    function onUp(e) { if (e.pointerId === pointerId) finish(true); }
-    function onCancel(e) { if (e.pointerId === pointerId) finish(false); }
 
-    handle.addEventListener("pointerdown", (e) => {
-      if (e.button !== undefined && e.button !== 0) return; // left-click only for mice
-      active = true;
-      pointerId = e.pointerId;
-      startX = e.clientX; startY = e.clientY;
-      try { handle.setPointerCapture(pointerId); } catch (_) {}
-      handle.addEventListener("pointermove", onMove);
-      handle.addEventListener("pointerup", onUp);
-      handle.addEventListener("pointercancel", onCancel);
+    tile.addEventListener("pointerdown", event => {
+      if (drag || !event.isPrimary || event.button !== 0) return;
+      if (!handle.contains(event.target) && (event.pointerType !== "mouse" || event.target.closest("button"))) return;
+      tile.setPointerCapture(event.pointerId);
+      drag = { pointerId: event.pointerId, x: event.clientX, y: event.clientY,
+        startX: event.clientX, startY: event.clientY, moved: false, zone: null };
     });
+    tile.addEventListener("pointermove", event => {
+      if (drag?.pointerId !== event.pointerId) return;
+      drag.x = event.clientX;
+      drag.y = event.clientY;
+      if (!drag.moved) {
+        if (Math.hypot(drag.x - drag.startX, drag.y - drag.startY) < 6) return;
+        drag.moved = true;
+        tile.classList.add("dragging");
+        scrollFrame = requestAnimationFrame(scrollNearEdge);
+      }
+      event.preventDefault();
+      computeZone();
+    });
+    tile.addEventListener("pointerup", event => {
+      if (drag?.pointerId !== event.pointerId || !drag.moved) return;
+      drag.x = event.clientX;
+      drag.y = event.clientY;
+      computeZone();
+      const zone = drag.zone;
+      finish(event);
+      if (!zone) return;
+      if (zone.edge) insertAdjacent(id, zone.targetId, zone.edge);
+      else swapItems(id, zone.targetId);
+    });
+    function finish(event) {
+      if (drag?.pointerId !== event.pointerId) return;
+      drag = null;
+      cancelAnimationFrame(scrollFrame);
+      tile.classList.remove("dragging");
+      clearDropIndicators();
+    }
+    tile.addEventListener("pointercancel", finish);
+    tile.addEventListener("lostpointercapture", finish);
   }
 
   function updateResizeControls() {
     const isLocked = Boolean(lockedRows);
     const hasSizeLocks = items.some(item => item.sizeLocked);
     lockLayout.disabled = hasSizeLocks;
-    lockLayout.title = hasSizeLocks ? "Unlock the individual tiles before rearranging." : "";
+    lockLayout.title = hasSizeLocks ? "Unlock the individual tiles to use automatic layout." : "";
     lockLayout.setAttribute("aria-pressed", String(isLocked));
     lockLayout.textContent = isLocked ? "Unlock layout" : "Lock layout";
     resizePanel.hidden = !isLocked;
@@ -2009,7 +2083,7 @@
     updateResizeValues();
     document.getElementById("resizeHint").textContent = selected?.sizeLocked
       ? "This tile is locked. Use its padlock to edit its size."
-      : "Select a tile, then drag any of its four edges.";
+      : "Drag an edge or corner to resize. Use the grip to reorder.";
     syncTileOptions(selected);
   }
 
@@ -2102,8 +2176,10 @@
   function renderImageOrder() {
     const list = document.getElementById("imageOrder");
     list.replaceChildren();
+    const movable = items.filter(item => !item.sizeLocked);
     items.forEach((item, index) => {
       const row = document.createElement("li");
+      row.dataset.id = item.id;
       row.textContent = imageName(item) + " ";
       list.appendChild(row);
       [-1, 1].forEach(direction => {
@@ -2112,10 +2188,11 @@
         button.className = "btn btn-ghost";
         button.textContent = direction < 0 ? "Move earlier" : "Move later";
         button.setAttribute("aria-label", button.textContent + " · " + imageName(item) + " · image " + (index + 1));
-        button.disabled = Boolean(lockedRows) || !items[index + direction];
+        const neighbour = !item.sizeLocked && movable[movable.indexOf(item) + direction];
+        button.disabled = !neighbour;
         button.addEventListener("click", () => {
-          swapItems(item.id, items[index + direction].id);
-          const nextRow = list.children[index + direction];
+          swapItems(item.id, neighbour.id);
+          const nextRow = list.querySelector(`[data-id="${item.id}"]`);
           const nextButtons = nextRow.querySelectorAll("button");
           const next = nextButtons[direction < 0 ? 0 : 1];
           (next.disabled ? nextRow.querySelector("button:enabled") : next)?.focus();
@@ -2125,7 +2202,39 @@
     });
   }
 
+  function reorderFixedSlots(sourceId, targetId, edge) {
+    const { layout } = exportLayout();
+    const byId = new Map(items.map(item => [item.id, item]));
+    const slots = layout.placed.map(frame => ({ frame, item: byId.get(frame.id) }));
+    const movable = slots.map(slot => slot.item).filter(item => !item.sizeLocked);
+    const source = movable.find(item => item.id === sourceId);
+    const target = movable.find(item => item.id === targetId);
+    if (!source || !target || source === target) return;
+    const from = movable.indexOf(source);
+    if (edge) {
+      movable.splice(from, 1);
+      const before = edge === "left" || edge === "top";
+      movable.splice(movable.indexOf(target) + (before ? 0 : 1), 0, source);
+    } else {
+      const to = movable.indexOf(target);
+      [movable[from], movable[to]] = [movable[to], movable[from]];
+    }
+
+    let next = 0;
+    const replacements = new Map();
+    items = slots.map(({ item, frame }) => {
+      const occupant = item.sizeLocked ? item : movable[next++];
+      occupant.frame = normalizedFrame(frame, layout.canvasWidth);
+      replacements.set(item.id, occupant.id);
+      return occupant;
+    });
+    lockedRows = layout.rows.map(row => row.map(id => replacements.get(id)));
+    selectedResizeId = sourceId;
+    render();
+  }
+
   function swapItems(sourceId, targetId) {
+    if (lockedRows) return reorderFixedSlots(sourceId, targetId);
     const from = items.findIndex(it => it.id === sourceId);
     const to = items.findIndex(it => it.id === targetId);
     if (from === -1 || to === -1) return;
@@ -2134,6 +2243,7 @@
   }
 
   function insertAdjacent(sourceId, targetId, edge) {
+    if (lockedRows) return reorderFixedSlots(sourceId, targetId, edge);
     const from = items.findIndex(it => it.id === sourceId);
     if (from === -1) return;
     const [moved] = items.splice(from, 1);
