@@ -365,8 +365,10 @@
     display: block;
     pointer-events: none;
     user-select: none;
-    background: #523743;
   }
+  .tile-art, .tile-backdrop { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  .tile img { position: relative; }
+  .tile-art { display: block; }
   /* aspect-ratio lock off + a pinned wide/tall tile: crop to fill the
      forced shape instead of letterboxing the true photographed ratio */
   .tile.cropped img { object-fit: cover; }
@@ -469,6 +471,33 @@
   .resize-panel label { display: flex; align-items: center; gap: .5rem; font-size: .8rem; }
   .resize-panel select { max-width: min(14rem, 50vw); font: inherit; }
   .resize-panel input { width: min(9rem, 42vw); accent-color: var(--accent); }
+  .resize-panel input[type="number"] { width: 5.5rem; font: inherit; }
+  .tile.selectable { cursor: pointer; }
+  .tile.selectable:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .tile-options { width: 100%; border: 1px solid var(--border-subtle); border-radius: 8px; padding: .6rem .75rem; }
+  .tile-options summary { cursor: pointer; font-size: .82rem; font-weight: 700; }
+  .tile-settings:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem 1rem; margin-top: .65rem; }
+  .tile-settings .text-copy { flex: 1 1 100%; }
+  .tile-settings textarea { flex: 1; min-width: 0; min-height: 3rem; resize: vertical; font: inherit; }
+  .tile-settings select { max-width: min(20rem, 58vw); }
+  .tile-settings input[type="color"] { width: 2.2rem; height: 2rem; }
+  .tile-settings input[type="search"] { width: min(11rem, 46vw); font: inherit; }
+  @media (max-width: 600px) {
+    .toolbar { padding-inline: .75rem; }
+    .toolbar-left, .toolbar-right { flex-wrap: wrap; min-width: 0; gap: .5rem; }
+    .toolbar-right { width: 100%; }
+    .toolbar .btn { min-height: 40px; }
+    .grid-wrap { padding-inline: .75rem; }
+    .resize-panel:not([hidden]) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .resize-panel label { justify-content: space-between; min-width: 0; flex-wrap: wrap; }
+    .resize-panel #resizeHint, .resize-panel .tile-options { grid-column: 1 / -1; }
+    .resize-panel input, .resize-panel select, .resize-panel textarea { font-size: 16px; }
+    .resize-panel select { min-width: 0; max-width: min(100%, 54vw); }
+    .resize-panel #resizeWeight { width: 100%; }
+    .resize-panel #resizeValue { justify-self: end; }
+    .tile-settings .text-copy { display: grid; }
+    .tile-settings textarea { width: 100%; }
+  }
   .tile.drop-target::after {
     content: "";
     position: absolute;
@@ -887,6 +916,7 @@
       <p class="landing-tagline">Turn a handful of photos into an instant bento grid — no cropping, nothing uploaded anywhere.</p>
       <button class="btn btn-primary btn-lg" id="makeBentoBtn" type="button">Choose images</button>
       <button class="btn btn-ghost btn-lg" id="sampleBentoBtn" type="button">Try a sample grid</button>
+      <button class="btn btn-ghost" type="button" data-add-text>Add text box</button>
     </div>
   </section>
 
@@ -907,6 +937,7 @@
         <div class="toolbar-left">
           <span class="count" id="imageCount">0 images</span>
           <button class="btn btn-ghost" id="addMoreBtn">+ Add images</button>
+          <button class="btn btn-ghost" type="button" data-add-text>+ Add text</button>
         </div>
         <div class="toolbar-right">
           <label class="aspect-control" for="aspectCheckbox">
@@ -925,8 +956,31 @@
         <label>Tile <select id="resizeTile"></select></label>
         <label>Relative width <input id="resizeWeight" type="range" min="25" max="400" value="100"></label>
         <output id="resizeValue" for="resizeWeight">100%</output>
+        <label>Height <input id="resizeHeight" type="number" min="1" step="1" inputmode="numeric"> px</label>
         <button type="button" class="btn btn-ghost" id="resetSizes">Reset sizing</button>
         <span id="resizeHint"></span>
+        <details class="tile-options" id="tileOptions">
+          <summary id="tileOptionsLabel">Photo fill</summary>
+          <div class="tile-settings" id="photoSettings">
+            <label>Empty space <select id="tileFill">
+              <option value="theme">Bento</option><option value="white">White</option>
+              <option value="black">Black</option><option value="blur">Image blur</option>
+              <option value="custom">Custom colour</option>
+            </select></label>
+            <label id="tileFillColorLabel" hidden>Fill colour <input id="tileFillColor" type="color" value="#523743"></label>
+          </div>
+          <div class="tile-settings" id="textSettings" hidden>
+            <label class="text-copy">Text <textarea id="tileText" maxlength="1000" rows="2"></textarea></label>
+            <label>Font <select id="tileFont"></select></label>
+            <label>Find a font <input id="tileFontSearch" type="search" placeholder="Search TypedUp" maxlength="64"></label>
+            <label>Font size <input id="tileFontSize" type="number" min="8" max="240" step="1"> px</label>
+            <label>Alignment <select id="tileAlign"><option value="left">Left</option><option value="center">Centre</option><option value="right">Right</option></select></label>
+            <label>Text colour <input id="tileTextColor" type="color" value="#ffffff"></label>
+            <label>Background <input id="tileTextBackground" type="color" value="#523743"></label>
+            <p id="tileFontStatus" role="status" hidden></p>
+          </div>
+          <div class="tile-settings"><label>Board colour <input id="boardColor" type="color" value="#412833"></label></div>
+        </details>
       </div>
       <div class="grid-wrap">
         <div class="grid" id="grid"></div>
@@ -1043,8 +1097,38 @@
   const resizeTile = document.getElementById("resizeTile");
   const resizeWeight = document.getElementById("resizeWeight");
   const resizeValue = document.getElementById("resizeValue");
+  const resizeHeight = document.getElementById("resizeHeight");
+  let resizeSelectedHeight = null;
+  let showSelectedHeight = null;
+  let positionSelectedHandles = null;
+  const tileOptions = document.getElementById("tileOptions");
+  const tileFill = document.getElementById("tileFill");
+  const tileFillColor = document.getElementById("tileFillColor");
+  const tileText = document.getElementById("tileText");
+  const tileFont = document.getElementById("tileFont");
+  const tileFontSize = document.getElementById("tileFontSize");
+  const tileFontSearch = document.getElementById("tileFontSearch");
+  const tileAlign = document.getElementById("tileAlign");
+  const tileTextColor = document.getElementById("tileTextColor");
+  const tileTextBackground = document.getElementById("tileTextBackground");
+  const boardColor = document.getElementById("boardColor");
+  const SYSTEM_FONTS = new Map([
+    ["system", ["System Sans", "system-ui, sans-serif"]],
+    ["arial", ["Arial", "Arial, sans-serif"]],
+    ["georgia", ["Georgia", "Georgia, serif"]],
+    ["times", ["Times New Roman", '"Times New Roman", serif']],
+    ["courier", ["Courier New", '"Courier New", monospace']],
+    ["trebuchet", ["Trebuchet MS", '"Trebuchet MS", sans-serif']],
+    ["liberation", ["Liberation Sans", '"Liberation Sans", sans-serif']],
+    ["dejavu", ["DejaVu Serif", '"DejaVu Serif", serif']],
+  ]);
+  const TYPEDUP_BASE = new URL("../typedup/", location.href);
+  const typedupFonts = new Map();
+  const loadedFonts = new Map();
+  let fontCatalogue;
   const resetSizes = document.getElementById("resetSizes");
-  const imageName = item => item.file?.name || item.fileName || "Restored image";
+  const isText = item => typeof item.text === "string";
+  const imageName = item => isText(item) ? "Text box" : item.file?.name || item.fileName || "Restored image";
   let currentView = "landing"; // "landing" | "editor"
   const exportWidth = document.getElementById("exportWidth");
   const exportPadding = document.getElementById("exportPadding");
@@ -1228,7 +1312,29 @@
     });
 
     result.canvasHeight = Math.max(0, Math.round(y - GAP));
+    if (rowLock) applyTileFrames(result, itemsById, containerWidth);
     return result;
+  }
+
+  function applyTileFrames(layout, byId, width) {
+    const custom = layout.placed.filter(tile => byId.get(tile.id).frame);
+    if (!custom.length) return;
+
+    const occupiedHeight = Math.max(...custom.map(tile => {
+      const frame = byId.get(tile.id).frame;
+      return (frame.y + frame.h) * width;
+    }));
+    const newTiles = layout.placed.filter(tile => !byId.get(tile.id).frame);
+    const newStart = newTiles.length ? Math.min(...newTiles.map(tile => tile.y)) : 0;
+    for (const tile of custom) {
+      const frame = byId.get(tile.id).frame;
+      tile.x = frame.x * width;
+      tile.y = frame.y * width;
+      tile.w = frame.w * width;
+      tile.h = frame.h * width;
+    }
+    for (const tile of newTiles) tile.y += occupiedHeight + GAP - newStart;
+    layout.canvasHeight = Math.ceil(Math.max(...layout.placed.map(tile => tile.y + tile.h)));
   }
 
   function nextType(type) {
@@ -1251,11 +1357,7 @@
     tile.style.height = pos.h + "px";
     if (lockedRows && opts.interactive && item.id === selectedResizeId) tile.classList.add("resize-selected");
 
-    const img = document.createElement("img");
-    img.src = item.url;
-    img.alt = "";
-    img.draggable = false;
-    tile.appendChild(img);
+    updateTileArt(tile, item, opts.scale || 1, opts.interactive);
 
     if (opts.interactive) {
       tile.dataset.type = opts.type;
@@ -1309,6 +1411,24 @@
       tile.appendChild(overlay);
 
       if (lockedRows) {
+        tile.classList.add("selectable");
+        tile.tabIndex = 0;
+        tile.setAttribute("role", "group");
+        tile.setAttribute("aria-label", imageName(item));
+        function select() {
+          if (selectedResizeId === item.id) return;
+          selectedResizeId = item.id;
+          render();
+          els.grid.querySelector(`[data-id="${item.id}"]`)?.focus({ preventScroll: true });
+        }
+        tile.addEventListener("click", event => {
+          if (!event.target.closest("button")) select();
+        });
+        tile.addEventListener("keydown", event => {
+          if (event.target !== tile || !["Enter", " "].includes(event.key)) return;
+          event.preventDefault();
+          select();
+        });
         const lock = document.createElement("button");
         lock.type = "button";
         lock.className = "icon-btn tile-size-lock";
@@ -1343,6 +1463,129 @@
   /* =========================================================
      VIEW ROUTING
      ========================================================= */
+  function safeColor(value, fallback = "#523743") {
+    return /^#[0-9a-f]{6}$/i.test(value || "") ? value : fallback;
+  }
+
+  function tileBackground(item) {
+    if (item.fillMode === "white") return "#ffffff";
+    if (item.fillMode === "black") return "#000000";
+    return isText(item) || item.fillMode === "custom" ? safeColor(item.fillColor) : "#523743";
+  }
+
+  function loadCatalogue() {
+    fontCatalogue ??= fetch(new URL("local-fonts-catalog.json", TYPEDUP_BASE)).then(response => {
+      if (!response.ok) throw new Error("TypedUp fonts unavailable");
+      return response.json();
+    }).then(entries => {
+      for (const entry of entries) {
+        if (/^[a-z0-9]+$/i.test(entry.id) && typeof entry.family === "string" &&
+          typeof entry.url === "string" && entry.url.startsWith("fonts/") &&
+          entry.url.split("/").every(part => part && part !== "." && part !== "..")) {
+          typedupFonts.set("typed-" + entry.id, entry);
+        }
+      }
+    }).catch(() => {
+      fontCatalogue = null;
+    });
+    return fontCatalogue;
+  }
+
+  function fontFamily(key) {
+    return SYSTEM_FONTS.get(key)?.[1] || (loadedFonts.get(key)?.ready ? '"' + key + '", sans-serif' : SYSTEM_FONTS.get("system")[1]);
+  }
+
+  async function loadTileFont(key) {
+    if (!key?.startsWith("typed-")) return;
+    await loadCatalogue();
+    const entry = typedupFonts.get(key);
+    if (!entry) return;
+    if (!loadedFonts.has(key)) {
+      const font = { ready: false };
+      const url = new URL(entry.url.split("/").map(encodeURIComponent).join("/"), TYPEDUP_BASE);
+      font.promise = new FontFace(key, `url("${url.href}")`).load().then(face => {
+        document.fonts.add(face);
+        font.ready = true;
+      }).catch(() => { loadedFonts.delete(key); });
+      loadedFonts.set(key, font);
+    }
+    await loadedFonts.get(key).promise;
+  }
+
+  function updateFontOptions(item) {
+    const system = document.createElement("optgroup");
+    system.label = "System fonts";
+    for (const [key, [label]] of SYSTEM_FONTS) system.appendChild(new Option(label, key));
+    tileFont.replaceChildren(system);
+    if (typedupFonts.size) {
+      const library = document.createElement("optgroup");
+      library.label = "TypedUp";
+      const query = tileFontSearch.value.trim().toLowerCase();
+      for (const [key, entry] of typedupFonts) {
+        if (key === item.font || entry.family.toLowerCase().includes(query)) library.appendChild(new Option(entry.family, key));
+      }
+      if (library.children.length) tileFont.appendChild(library);
+    }
+    if (!Array.from(tileFont.options).some(option => option.value === item.font)) {
+      tileFont.appendChild(new Option("Saved TypedUp font", item.font));
+    }
+    tileFont.value = item.font;
+  }
+
+  tileFontSearch.addEventListener("input", () => {
+    const item = items.find(candidate => candidate.id === selectedResizeId);
+    if (item && isText(item)) updateFontOptions(item);
+  });
+
+  function syncTileOptions(item) {
+    if (!item) return;
+    const textTile = isText(item);
+    document.getElementById("tileOptionsLabel").textContent = textTile ? "Text settings" : "Photo fill and board colour";
+    document.getElementById("textSettings").hidden = !textTile;
+    document.getElementById("photoSettings").hidden = textTile;
+    if (textTile) {
+      tileText.value = item.text;
+      tileFontSize.value = item.fontSize;
+      tileAlign.value = item.align;
+      tileTextColor.value = item.foreground;
+      tileTextBackground.value = tileBackground(item);
+      const status = document.getElementById("tileFontStatus");
+      updateFontOptions(item);
+      status.hidden = Boolean(typedupFonts.size);
+      if (!typedupFonts.size) status.textContent = "Loading TypedUp fonts…";
+      loadCatalogue().then(() => {
+        if (selectedResizeId !== item.id) return;
+        updateFontOptions(item);
+        status.hidden = Boolean(typedupFonts.size);
+        if (!typedupFonts.size) status.textContent = "TypedUp fonts are temporarily unavailable. System fonts are ready to use.";
+      });
+    } else {
+      tileFill.value = ["white", "black", "blur", "custom"].includes(item.fillMode) ? item.fillMode : "theme";
+      tileFillColor.value = safeColor(item.fillColor);
+      document.getElementById("tileFillColorLabel").hidden = tileFill.value !== "custom";
+    }
+  }
+
+  for (const [control, property] of [[tileFill, "fillMode"], [tileFillColor, "fillColor"], [tileText, "text"],
+    [tileFont, "font"], [tileFontSize, "fontSize"], [tileAlign, "align"], [tileTextColor, "foreground"],
+    [tileTextBackground, "fillColor"]]) {
+    const onEdit = () => {
+      const item = items.find(candidate => candidate.id === selectedResizeId);
+      if (!item || !control.validity.valid || (property === "fontSize" && !control.value)) return;
+      item[property] = property === "fontSize" ? Number(control.value) : control.value;
+      if (control === tileFill) document.getElementById("tileFillColorLabel").hidden = control.value !== "custom";
+      const tile = els.grid.querySelector(`[data-id="${item.id}"]`);
+      if (tile) updateTileArt(tile, item, editorWidth() / (MAX_CANVAS_W - Number(exportPadding.value) * 2));
+      scheduleSessionSave();
+    };
+    control.addEventListener(control === tileFontSize ? "change" : "input", onEdit);
+  }
+  boardColor.addEventListener("input", () => {
+    exportBackground.value = boardColor.value;
+    els.grid.style.backgroundColor = boardColor.value;
+    scheduleSessionSave();
+  });
+
   function showView() {
     els.landingView.hidden = currentView !== "landing";
     els.editorView.hidden = currentView !== "editor";
@@ -1390,18 +1633,11 @@
     const scale = containerWidth / referenceWidth;
     if (lockedRows) lockedRows = layout.rows;
     const itemsById = new Map(items.map(item => [item.id, item]));
-    const rowItems = layout.rows.map(row => row.map(id => itemsById.get(id)));
-    const pinnedRows = rowItems.map(row => row.some(item => item.sizeLocked));
-    const rowEdges = [];
-    if (lockedRows) {
-      // A shared edge can move only if neither of its rows contains a lock.
-      // Moving the first outside edge also shifts every row below it.
-      if (!pinnedRows.some(Boolean)) rowEdges.push([null, 0]);
-      for (let i = 1; i < rowItems.length; i++) {
-        if (!pinnedRows[i - 1] && !pinnedRows[i]) rowEdges.push([i - 1, i]);
+    if (lockedRows && items.some(item => item.frame)) {
+      for (const tile of layout.placed) {
+        const item = itemsById.get(tile.id);
+        item.frame ??= normalizedFrame(tile, referenceWidth);
       }
-      const lastRow = rowItems.length - 1;
-      if (!pinnedRows[lastRow]) rowEdges.push([lastRow, null]);
     }
     unlockedRuns = [];
     if (lockedRows) {
@@ -1419,7 +1655,8 @@
         if (run.length > 1) unlockedRuns.push(run);
       }
     }
-    updateResizeControls(rowEdges.length > 0);
+    resizeSelectedHeight = showSelectedHeight = positionSelectedHandles = null;
+    updateResizeControls();
 
     // the corner-radius slider is calibrated against the full MAX_CANVAS_W
     // export size; on a narrow phone the live grid renders much smaller
@@ -1428,17 +1665,18 @@
     // --radius to just this container keeps what you see honest.
     els.grid.style.setProperty("--radius", (cornerRadius * Math.min(1, containerWidth / MAX_CANVAS_W)) + "px");
     els.grid.style.height = (layout.canvasHeight * scale) + "px";
+    els.grid.style.backgroundColor = exportBackground.value;
     els.grid.classList.remove("is-resizing", "is-resizing-row");
     els.grid.replaceChildren();
     const tilesById = new Map();
     const columnDividers = [];
-    const rowDividers = [];
+
     resizeFromEdge.clear();
     for (const p of layout.placed) {
       const item = itemsById.get(p.id);
       if (!item) continue;
       const tile = buildTileEl(item, { ...p, x: p.x * scale, y: p.y * scale, w: p.w * scale, h: p.h * scale },
-        { interactive: true, type: p.type });
+        { interactive: true, type: p.type, scale });
       tilesById.set(p.id, tile);
       els.grid.appendChild(tile);
     }
@@ -1446,98 +1684,167 @@
       for (let i = 1; i < run.length; i++) {
         const left = run[i - 1], right = run[i];
         const rightTile = tilesById.get(right.id);
-        const divider = buildTileDivider(left, right, tilesById.get(left.id), rightTile);
-        columnDividers.push({ divider, rightTile });
+        const leftTile = tilesById.get(left.id);
+        const divider = buildTileDivider(left, right, leftTile, rightTile, tilesById, containerWidth, GAP * scale);
+        columnDividers.push({ divider, leftTile, rightTile });
         els.grid.appendChild(divider);
       }
     }
 
-    let metrics = layout.rowMetrics;
-    function positionRowDivider({ divider, above, below }) {
-      const edge = above === null ? 0 : metrics[above].y + metrics[above].height;
-      const offset = above !== null && below !== null ? GAP / 2 : 0;
-      divider.style.top = ((edge + offset) * scale) + "px";
-    }
-
-    function refreshHeights() {
-      const next = computeJustifiedLayout(items, referenceWidth);
-      metrics = next.rowMetrics;
-      els.grid.style.height = (next.canvasHeight * scale) + "px";
-      for (const tile of next.placed) {
-        const element = tilesById.get(tile.id);
-        element.style.top = (tile.y * scale) + "px";
-        element.style.height = (tile.h * scale) + "px";
+    const selected = itemsById.get(selectedResizeId);
+    if (lockedRows && selected) {
+      const element = tilesById.get(selected.id);
+      const outputScale = () => Number(exportWidth.value) / MAX_CANVAS_W / scale;
+      showSelectedHeight = () => {
+        resizeHeight.value = String(Math.round(readTileFrame(element).h * outputScale()));
+      };
+      showSelectedHeight();
+      if (!selected.sizeLocked) {
+        resizeSelectedHeight = addHeightHandles(selected, tilesById, columnDividers, containerWidth, GAP * scale, outputScale, scale);
       }
-      for (const { divider, rightTile } of columnDividers) {
-        divider.style.top = rightTile.style.top;
-        divider.style.height = rightTile.style.height;
-      }
-      rowDividers.forEach(positionRowDivider);
-      return next;
-    }
-
-    for (const [above, below] of rowEdges) {
-      const divider = buildRowDivider(above, below, rowItems, () => metrics, scale, refreshHeights);
-      const edge = { divider, above, below };
-      rowDividers.push(edge);
-      positionRowDivider(edge);
-      els.grid.appendChild(divider);
     }
   }
 
-  function buildRowDivider(above, below, rows, getMetrics, scale, refreshHeights) {
-    const divider = document.createElement("div");
-    divider.className = "row-divider";
-    divider.tabIndex = 0;
-    divider.setAttribute("role", "separator");
-    divider.setAttribute("aria-orientation", "horizontal");
-    divider.setAttribute("aria-keyshortcuts", "ArrowUp ArrowDown Home End");
-    divider.setAttribute("aria-describedby", "resizeHint");
-    const label = above === null ? "Resize top of row 1" : below === null
-      ? `Resize bottom of row ${above + 1}` : `Resize rows ${above + 1} and ${below + 1}`;
-    divider.setAttribute("aria-label", label);
+  function readTileFrame(element) {
+    const { left, top, width, height } = element.style;
+    return { x: parseFloat(left), y: parseFloat(top), w: parseFloat(width), h: parseFloat(height) };
+  }
 
-    function measure() {
-      const metrics = getMetrics();
-      function bounds(index) {
-        if (index === null) return null;
-        const unit = metrics[index].naturalHeight * scale;
-        const height = metrics[index].height * scale;
-        const weight = rows[index][0].rowResizeWeight || 1;
-        return { unit, height, weight,
-          min: Math.max(Math.min(32, height) - height, unit * (MIN_RESIZE_WEIGHT - weight)),
-          max: unit * (MAX_RESIZE_WEIGHT - weight) };
+  function normalizedFrame(frame, width) {
+    return { x: frame.x / width, y: frame.y / width, w: frame.w / width, h: frame.h / width };
+  }
+
+  function overlap(a, extentA, b, extentB) {
+    return a + extentA > b + .05 && b + extentB > a + .05;
+  }
+
+  function positionColumnDivider(divider, leftTile, rightTile) {
+    const left = readTileFrame(leftTile), right = readTileFrame(rightTile);
+    const top = Math.max(left.y, right.y);
+    const height = Math.min(left.y + left.h, right.y + right.h) - top;
+    divider.hidden = height < 1;
+    divider.style.left = ((right.x + left.x + left.w) / 2) + "px";
+    divider.style.top = top + "px";
+    divider.style.height = Math.max(0, height) + "px";
+  }
+
+  function addHeightHandles(selected, tiles, columns, width, gap, outputScale, scale) {
+    const handles = [];
+    const element = tiles.get(selected.id);
+    const byId = new Map(items.map(item => [item.id, item]));
+
+    function positionHandles() {
+      const tile = readTileFrame(element);
+      for (const { handle, side } of handles) {
+        handle.style.left = tile.x + "px";
+        handle.style.width = tile.w + "px";
+        handle.style.top = (tile.y + (side === 1 ? tile.h : 0)) + "px";
       }
-      const upper = bounds(above), lower = bounds(below);
-      return { upper, lower, min: Math.max(upper?.min ?? -Infinity, lower ? -lower.max : -Infinity),
-        max: Math.min(upper?.max ?? Infinity, lower ? -lower.min : Infinity) };
     }
 
-    function describe(pair, delta) {
-      const primary = pair.upper || pair.lower;
-      const direction = pair.upper ? 1 : -1;
-      const heightAt = value => Math.round(primary.height + value * direction);
-      divider.setAttribute("aria-valuemin", String(Math.min(heightAt(pair.min), heightAt(pair.max))));
-      divider.setAttribute("aria-valuemax", String(Math.max(heightAt(pair.min), heightAt(pair.max))));
-      divider.setAttribute("aria-valuenow", String(heightAt(delta)));
-      divider.setAttribute("aria-valuetext", `${heightAt(delta)} pixels high`);
+    positionSelectedHandles = positionHandles;
+
+    function measure(side) {
+      const frames = new Map([...tiles].map(([id, node]) => [id, readTileFrame(node)]));
+      const tile = frames.get(selected.id);
+      const edge = side === 1 ? tile.y + tile.h : -tile.y;
+      const near = rect => side === 1 ? rect.y : -(rect.y + rect.h);
+      const far = rect => near(rect) + rect.h;
+      const hasLocks = items.some(item => item.sizeLocked);
+      let growth = Math.max(0, width * 4 - tile.h);
+      if (side === -1 && hasLocks) growth = Math.min(growth, tile.y);
+      const neighbours = [];
+
+      for (const [id, rect] of frames) {
+        if (id === selected.id || !overlap(tile.x, tile.w, rect.x, rect.w) || near(rect) < edge - .05) continue;
+        const distance = Math.max(0, near(rect) - edge - gap);
+        const locked = byId.get(id).sizeLocked;
+        const spare = locked ? 0 : Math.max(0, rect.h - 32);
+        growth = Math.min(growth, distance + spare);
+        if (locked) continue;
+
+        let expansion = Infinity;
+        if (distance < .1) {
+          for (const [otherId, other] of frames) {
+            if (otherId === id || otherId === selected.id || !overlap(rect.x, rect.w, other.x, other.w) ||
+              far(other) > near(rect) + .05) continue;
+            expansion = Math.min(expansion, Math.max(0, near(rect) - far(other) - gap));
+          }
+        }
+        neighbours.push({ id, rect, distance, expansion });
+      }
+      const shrink = Math.max(0, tile.h - 32);
+      return { side, frames, tile, neighbours, min: side === 1 ? -shrink : -growth,
+        max: side === 1 ? growth : shrink };
     }
 
-    function resize(pair, requestedDelta) {
+    function describe(handle, pair, delta = 0) {
+      const height = value => Math.round((pair.tile.h + value * pair.side) * outputScale());
+      handle.setAttribute("aria-valuemin", String(Math.min(height(pair.min), height(pair.max))));
+      handle.setAttribute("aria-valuemax", String(Math.max(height(pair.min), height(pair.max))));
+      handle.setAttribute("aria-valuenow", String(height(delta)));
+      handle.setAttribute("aria-valuetext", `${height(delta)} pixels high`);
+    }
+
+    function apply(pair, requestedDelta) {
       const delta = Math.max(pair.min, Math.min(pair.max, requestedDelta));
-      if (pair.upper) rows[above].forEach(item => { item.rowResizeWeight = pair.upper.weight + delta / pair.upper.unit; });
-      if (pair.lower) rows[below].forEach(item => { item.rowResizeWeight = pair.lower.weight - delta / pair.lower.unit; });
-      const layout = refreshHeights();
-      describe(pair, delta);
-      updateResizeValues(layout);
+      if (delta === 0 && !pair.changed) return 0;
+      pair.changed = true;
+      const growth = delta * pair.side;
+      const next = new Map(pair.frames);
+      next.set(selected.id, { ...pair.tile, y: pair.tile.y + (pair.side === -1 ? delta : 0), h: pair.tile.h + growth });
+      for (const { id, rect, distance, expansion } of pair.neighbours) {
+        const moved = growth >= 0 ? Math.max(0, growth - distance)
+          : distance < .1 ? Math.max(growth, -expansion) : 0;
+        next.set(id, { ...rect, y: rect.y + (pair.side === 1 ? moved : 0), h: rect.h - moved });
+      }
+
+      const shift = -Math.min(0, ...[...next.values()].map(frame => frame.y));
+      let height = 0;
+      for (const [id, frame] of next) {
+        const node = tiles.get(id);
+        const previousHeight = readTileFrame(node).h;
+        const y = frame.y + shift;
+        node.style.top = y + "px";
+        node.style.height = frame.h + "px";
+        height = Math.max(height, y + frame.h);
+        const item = byId.get(id);
+        item.frame = normalizedFrame({ ...frame, y }, width);
+        if (Math.abs(previousHeight - frame.h) > .05 && (isText(item) || item.fillMode === "blur")) {
+          updateTileArt(node, item, scale);
+        }
+      }
+      els.grid.style.height = height + "px";
+      columns.forEach(({ divider, leftTile, rightTile }) => positionColumnDivider(divider, leftTile, rightTile));
+      positionHandles();
+      for (const { handle, side } of handles) describe(handle, measure(side));
+      updateResizeValues();
+      return growth;
     }
 
-    wireDividerDrag(divider, measure, resize, true);
-    describe(measure(), 0);
-    return divider;
+    for (const side of [-1, 1]) {
+      const handle = document.createElement("div");
+      handle.className = "row-divider";
+      handle.tabIndex = 0;
+      handle.setAttribute("role", "separator");
+      handle.setAttribute("aria-orientation", "horizontal");
+      handle.setAttribute("aria-keyshortcuts", "ArrowUp ArrowDown Home End");
+      handle.setAttribute("aria-label", `Resize ${side === -1 ? "top" : "bottom"} of ${imageName(selected)}`);
+      wireDividerDrag(handle, () => measure(side), apply, true);
+      handles.push({ handle, side });
+      describe(handle, measure(side));
+      els.grid.appendChild(handle);
+    }
+    positionHandles();
+
+    return height => {
+      const desired = height / outputScale() - readTileFrame(element).h;
+      const applied = apply(measure(1), desired);
+      if (Math.abs(desired - applied) > .05) apply(measure(-1), applied - desired);
+    };
   }
 
-  function buildTileDivider(left, right, leftTile, rightTile) {
+  function buildTileDivider(left, right, leftTile, rightTile, tiles, width, gutter) {
     const divider = document.createElement("div");
     divider.className = "tile-divider";
     divider.tabIndex = 0;
@@ -1549,11 +1856,7 @@
     const rightIndex = items.indexOf(right) + 1;
     divider.setAttribute("aria-label", `Resize tiles ${leftIndex} and ${rightIndex}`);
 
-    const rightX = parseFloat(rightTile.style.left);
-    const gap = rightX - parseFloat(leftTile.style.left) - parseFloat(leftTile.style.width);
-    divider.style.left = (rightX - gap / 2) + "px";
-    divider.style.top = rightTile.style.top;
-    divider.style.height = rightTile.style.height;
+    positionColumnDivider(divider, leftTile, rightTile);
 
     function measure() {
       const leftWidth = parseFloat(leftTile.style.width);
@@ -1564,10 +1867,23 @@
       const rightUnit = rightWidth / rightWeight;
       // Keep an edge usable on small screens without permitting a tile that
       // is already narrower than the minimum to shrink further.
-      const min = Math.max(Math.min(24, leftWidth) - leftWidth,
+      let min = Math.max(Math.min(24, leftWidth) - leftWidth,
         leftUnit * (MIN_RESIZE_WEIGHT - leftWeight), rightUnit * (rightWeight - MAX_RESIZE_WEIGHT));
-      const max = Math.min(rightWidth - Math.min(24, rightWidth),
+      let max = Math.min(rightWidth - Math.min(24, rightWidth),
         leftUnit * (MAX_RESIZE_WEIGHT - leftWeight), rightUnit * (rightWeight - MIN_RESIZE_WEIGHT));
+      if (left.frame || right.frame) {
+        const a = readTileFrame(leftTile), b = readTileFrame(rightTile);
+        for (const [id, node] of tiles) {
+          if (id === left.id || id === right.id) continue;
+          const other = readTileFrame(node);
+          if (other.x >= a.x + a.w - .05 && overlap(a.y, a.h + gutter, other.y, other.h + gutter)) {
+            max = Math.min(max, Math.max(0, other.x - a.x - a.w - gutter));
+          }
+          if (other.x + other.w <= b.x + .05 && overlap(b.y, b.h + gutter, other.y, other.h + gutter)) {
+            min = Math.max(min, Math.min(0, other.x + other.w + gutter - b.x));
+          }
+        }
+      }
       return { leftWidth, rightWidth, leftWeight, rightWeight, leftUnit, rightUnit, min, max,
         rightX: parseFloat(rightTile.style.left), edgeX: parseFloat(divider.style.left) };
     }
@@ -1588,6 +1904,16 @@
       rightTile.style.width = (pair.rightWidth - delta) + "px";
       rightTile.style.left = (pair.rightX + delta) + "px";
       divider.style.left = (pair.edgeX + delta) + "px";
+      if (left.frame || right.frame) {
+        left.frame = normalizedFrame(readTileFrame(leftTile), width);
+        right.frame = normalizedFrame(readTileFrame(rightTile), width);
+      }
+      positionSelectedHandles?.();
+      for (const [item, tile] of [[left, leftTile], [right, rightTile]]) {
+        if (isText(item) || item.fillMode === "blur") {
+          updateTileArt(tile, item, width / (MAX_CANVAS_W - Number(exportPadding.value) * 2));
+        }
+      }
       describe(pair, delta);
       updateResizeValues();
     }
@@ -1745,7 +2071,7 @@
     });
   }
 
-  function updateResizeControls(hasRowEdges) {
+  function updateResizeControls() {
     const isLocked = Boolean(lockedRows);
     const hasSizeLocks = items.some(item => item.sizeLocked);
     lockLayout.disabled = hasSizeLocks;
@@ -1757,19 +2083,22 @@
     els.aspectCheckbox.checked = isLocked || maintainAspect;
     if (!isLocked) return;
 
-    const eligible = unlockedRuns.flat();
-    const selected = eligible.find(item => item.id === selectedResizeId) || eligible[0];
+    const eligible = items;
+    const selected = eligible.find(item => item.id === selectedResizeId) || eligible.find(item => !item.sizeLocked) || eligible[0];
     selectedResizeId = selected?.id ?? null;
     const oldOptions = [...resizeTile.options].map(option => Number(option.value));
     if (oldOptions.length !== eligible.length || eligible.some((item, i) => item.id !== oldOptions[i])) {
       resizeTile.replaceChildren(...eligible.map(item => new Option(imageName(item), item.id)));
     }
-    resizeTile.disabled = resizeWeight.disabled = !selected;
+    resizeTile.disabled = !selected;
+    resizeWeight.disabled = !unlockedRuns.some(run => run.includes(selected));
+    resizeHeight.disabled = !selected || selected.sizeLocked;
     resizeTile.value = selected ? String(selected.id) : "";
     updateResizeValues();
-    document.getElementById("resizeHint").textContent = selected || hasRowEdges
-      ? "Drag an edge to resize. Hover a tile to lock its size."
-      : "Unlock a tile to resize the edges around it.";
+    document.getElementById("resizeHint").textContent = selected?.sizeLocked
+      ? "This tile is locked. Use its padlock to edit its size."
+      : "Select a tile, then drag its handles or enter a height.";
+    syncTileOptions(selected);
   }
 
   function updateResizeValues(layout) {
@@ -1781,7 +2110,10 @@
     const widthsChanged = hasSizeLocks
       ? unlockedRuns.some(run => run.some(item => Math.abs((item.resizeWeight || 1) - (run[0].resizeWeight || 1)) > .001))
       : items.some(item => item.resizeWeight && item.resizeWeight !== 1);
-    resetSizes.disabled = !widthsChanged && !rowHeightResets(layout).size;
+    const hasFrames = items.some(item => item.frame);
+    resetSizes.disabled = hasFrames ? hasSizeLocks : !widthsChanged && !rowHeightResets(layout).size;
+    resetSizes.title = hasFrames && hasSizeLocks ? "Unlock the tiles to reset the layout." : "";
+    showSelectedHeight?.();
   }
 
   function rowHeightResets(layout) {
@@ -1819,6 +2151,7 @@
   lockLayout.addEventListener("click", () => {
     if (lockedRows) {
       lockedRows = null;
+      items.forEach(item => { delete item.frame; });
     } else {
       lockedRows = exportLayout().layout.rows;
     }
@@ -1830,6 +2163,12 @@
   });
   resizeWeight.addEventListener("input", () => {
     resizeFromEdge.get(selectedResizeId)?.(Number(resizeWeight.value) / 100);
+    scheduleSessionSave();
+  });
+  resizeHeight.addEventListener("change", () => {
+    const height = Number(resizeHeight.value);
+    if (resizeHeight.validity.valid && height > 0) resizeSelectedHeight?.(height);
+    showSelectedHeight?.();
     scheduleSessionSave();
   });
   resetSizes.addEventListener("click", () => {
@@ -1846,6 +2185,7 @@
       items.forEach(item => { item.resizeWeight = 1; });
     }
     for (const [item, weight] of rowHeightResets()) item.rowResizeWeight = weight;
+    items.forEach(item => { delete item.frame; });
     render();
   });
 
@@ -1941,11 +2281,14 @@
       img.src = url;
     })));
     const loaded = decoded.filter(Boolean);
-    if (!loaded.length) return;
+    if (loaded.length) addItems(loaded);
+  }
+
+  function addItems(loaded) {
     // Let a board that has not been adjusted pack new uploads together.
     // Once a tile is resized or locked, new images go into new rows.
     if (lockedRows && !items.some(item => item.sizeLocked ||
-      (item.resizeWeight && item.resizeWeight !== 1) || (item.rowResizeWeight && item.rowResizeWeight !== 1))) {
+      item.frame || (item.resizeWeight && item.resizeWeight !== 1) || (item.rowResizeWeight && item.rowResizeWeight !== 1))) {
       lockedRows = [];
     }
     items.push(...loaded);
@@ -1956,6 +2299,18 @@
       render();
     }
   }
+
+  document.querySelectorAll("[data-add-text]").forEach(button => {
+    button.addEventListener("click", () => {
+      const item = { id: nextId++, text: "", naturalW: 520, naturalH: 320, aspectClass: "wide",
+        font: "system", fontSize: 48, align: "left", foreground: "#ffffff", fillColor: "#523743" };
+      if (!lockedRows) lockedRows = exportLayout().layout.rows;
+      selectedResizeId = item.id;
+      addItems([item]);
+      tileOptions.open = true;
+      tileText.focus();
+    });
+  });
 
   function clearAll() {
     items.forEach(it => URL.revokeObjectURL(it.url));
@@ -2004,8 +2359,8 @@
       if (!items.length) { sessionStorage.removeItem(SESSION_KEY); return; }
       const serialized = [];
       for (const it of items) {
-        const thumb = await getSessionThumb(it);
-        if (!thumb) continue;
+        const thumb = isText(it) ? "" : await getSessionThumb(it);
+        if (!thumb && !isText(it)) continue;
         serialized.push({
           id: it.id,
           url: thumb,
@@ -2018,11 +2373,19 @@
           fileName: imageName(it),
           resizeWeight: it.resizeWeight || 1,
           rowResizeWeight: it.rowResizeWeight || 1,
+          frame: it.frame,
           sizeLocked: Boolean(it.sizeLocked),
+          fillMode: it.fillMode,
+          fillColor: it.fillColor,
+          text: it.text,
+          font: it.font,
+          fontSize: it.fontSize,
+          foreground: it.foreground,
+          align: it.align,
         });
       }
       sessionStorage.setItem(SESSION_KEY, JSON.stringify({
-        v: 2, cornerRadius, maintainAspect, currentView, lockedRows, items: serialized,
+        v: 2, cornerRadius, maintainAspect, currentView, lockedRows, boardColor: exportBackground.value, items: serialized,
       }));
     } catch (_) {
       // quota exceeded or storage unavailable — autosave is best-effort only
@@ -2045,6 +2408,15 @@
         file: null,
         fileName: rec.fileName,
         sizeLocked: Boolean(rec.sizeLocked),
+        fillMode: rec.fillMode,
+        fillColor: safeColor(rec.fillColor),
+        text: typeof rec.text === "string" ? rec.text.slice(0, 1000) : undefined,
+        font: typeof rec.font === "string" ? rec.font : "system",
+        fontSize: Math.max(8, Math.min(240, Number(rec.fontSize) || 48)),
+        foreground: safeColor(rec.foreground, "#ffffff"),
+        align: ["left", "center", "right"].includes(rec.align) ? rec.align : "left",
+        frame: rec.frame && ["x", "y", "w", "h"].every(key => Number.isFinite(rec.frame[key])) &&
+          rec.frame.x >= 0 && rec.frame.y >= 0 && rec.frame.w > 0 && rec.frame.h > 0 ? rec.frame : undefined,
         resizeWeight: Math.min(MAX_RESIZE_WEIGHT, Math.max(MIN_RESIZE_WEIGHT, Number(rec.resizeWeight) || 1)),
         rowResizeWeight: Math.min(MAX_RESIZE_WEIGHT, Math.max(MIN_RESIZE_WEIGHT, Number(rec.rowResizeWeight) || 1)),
         fileType: rec.fileType || "image/jpeg",
@@ -2065,6 +2437,7 @@
     }
     nextId = maxId + 1;
     if (typeof data.cornerRadius === "number") cornerRadius = data.cornerRadius;
+    exportBackground.value = boardColor.value = safeColor(data.boardColor, "#412833");
     if (typeof data.maintainAspect === "boolean") maintainAspect = data.maintainAspect;
     currentView = "editor";
     return true;
@@ -2233,6 +2606,123 @@
     ctx.drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh);
   }
 
+  function softBackdrop(img, w, h) {
+    const canvas = document.createElement("canvas");
+    const ratio = 22 / Math.max(w, h, 1);
+    canvas.width = Math.max(2, Math.round(w * ratio));
+    canvas.height = Math.max(2, Math.round(h * ratio));
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#523743";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    drawImageCover(ctx, img, 0, 0, canvas.width, canvas.height);
+    return canvas;
+  }
+
+  function updateTileArt(tile, item, scale, placeholder = true) {
+    const previous = tile.querySelectorAll("[data-art]");
+    previous.forEach(node => node.remove());
+    const bounds = readTileFrame(tile);
+    tile.style.backgroundColor = tileBackground(item);
+    if (isText(item)) {
+      const canvas = document.createElement("canvas");
+      canvas.dataset.art = "";
+      canvas.className = "tile-art";
+      canvas.setAttribute("aria-label", item.text || "Empty text box");
+      const resolution = Math.min(devicePixelRatio || 1, 2);
+      canvas.width = Math.max(1, Math.round(bounds.w * resolution));
+      canvas.height = Math.max(1, Math.round(bounds.h * resolution));
+      const ctx = canvas.getContext("2d");
+      const draw = () => {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        paintText(ctx, item, 0, 0, canvas.width, canvas.height, scale * resolution, placeholder);
+      };
+      const font = item.font;
+      draw();
+      if (font?.startsWith("typed-") && !loadedFonts.get(font)?.ready) {
+        loadTileFont(font).then(() => { if (canvas.isConnected && item.font === font) draw(); });
+      }
+      tile.prepend(canvas);
+      return;
+    }
+
+    const img = document.createElement("img");
+    img.dataset.art = "";
+    img.src = item.url;
+    img.alt = "";
+    img.draggable = false;
+    tile.prepend(img);
+    if (item.fillMode === "blur") {
+      getLoadedImage(item).then(source => {
+        if (!img.isConnected || item.fillMode !== "blur") return;
+        const current = readTileFrame(tile);
+        const backdrop = softBackdrop(source, current.w, current.h);
+        backdrop.className = "tile-backdrop";
+        backdrop.dataset.art = "";
+        tile.insertBefore(backdrop, img);
+      }).catch(() => {});
+    }
+  }
+
+  function paintText(ctx, item, x, y, w, h, scale, placeholder = false) {
+    const content = item.text || (placeholder ? "Add your text" : "");
+    if (!content) return;
+    const padding = Math.min(22 * scale, w / 8, h / 8);
+    const available = Math.max(1, w - padding * 2);
+    let size = Math.max(1, item.fontSize * scale);
+    let lines;
+    function wrap() {
+      ctx.font = `${size}px ${fontFamily(item.font)}`;
+      const result = [];
+      for (const paragraph of content.split("\n")) {
+        let line = "";
+        for (const word of paragraph.split(/\s+/)) {
+          const joined = line ? line + " " + word : word;
+          if (ctx.measureText(joined).width <= available) {
+            line = joined;
+            continue;
+          }
+          if (line) result.push(line);
+          line = "";
+          for (const char of word) {
+            if (line && ctx.measureText(line + char).width > available) {
+              result.push(line);
+              line = "";
+            }
+            line += char;
+          }
+        }
+        result.push(line);
+      }
+      return result;
+    }
+    for (let attempt = 0; attempt < 14; attempt++) {
+      lines = wrap();
+      if (lines.length * size * 1.2 <= h - padding * 2 || size <= 1) break;
+      size = Math.max(1, size * .8);
+    }
+    const step = size * 1.2;
+    const start = y + (h - lines.length * step) / 2;
+    ctx.fillStyle = item.text ? safeColor(item.foreground, "#ffffff") : "#e5c7ca";
+    ctx.textAlign = item.align;
+    ctx.textBaseline = "middle";
+    const anchor = item.align === "center" ? x + w / 2 : item.align === "right" ? x + w - padding : x + padding;
+    lines.forEach((line, index) => ctx.fillText(line, anchor, start + (index + .5) * step, available));
+  }
+
+  async function paintTile(ctx, item, placement, dx, dy, dw, dh, scale) {
+    ctx.fillStyle = tileBackground(item);
+    ctx.fillRect(dx, dy, dw, dh);
+    if (isText(item)) {
+      await loadTileFont(item.font);
+      paintText(ctx, item, dx, dy, dw, dh, scale);
+      return;
+    }
+    const img = await getLoadedImage(item);
+    if (item.fillMode === "blur") ctx.drawImage(softBackdrop(img, dw, dh), dx, dy, dw, dh);
+    if (placement.cropped) drawImageCover(ctx, img, dx, dy, dw, dh);
+    else drawImageContain(ctx, img, dx, dy, dw, dh);
+  }
+
   function drawImageContain(ctx, img, dx, dy, dw, dh) {
     const width = img.naturalWidth || img.width;
     const height = img.naturalHeight || img.height;
@@ -2262,17 +2752,13 @@
     for (const p of layout.placed) {
       const item = items.find(it => it.id === p.id);
       if (!item) continue;
-      const img = await getLoadedImage(item);
       const dx = (p.x + padding) * scale, dy = (p.y + padding) * scale, dw = p.w * scale, dh = p.h * scale;
       // full source image, scaled (never cropped) into its own box,
       // offset by the outer padding, clipped to the user's corner radius
       ctx.save();
       roundedRectPath(ctx, dx, dy, dw, dh, cornerRadius * scale);
       ctx.clip();
-      ctx.fillStyle = "#523743";
-      ctx.fillRect(dx, dy, dw, dh);
-      if (p.cropped) drawImageCover(ctx, img, dx, dy, dw, dh);
-      else drawImageContain(ctx, img, dx, dy, dw, dh);
+      await paintTile(ctx, item, p, dx, dy, dw, dh, scale);
       ctx.restore();
       done++;
       if (onProgress) onProgress(0.08 + (done / total) * 0.62);
@@ -2343,7 +2829,6 @@
     for (const p of layout.placed) {
       const item = items.find(it => it.id === p.id);
       if (!item) continue;
-      const dataUrl = await imageToDataURL(item);
       const clipId = "clip" + p.id;
       const x = p.x + padding, y = p.y + padding;
       // "slice" = cover/crop for a forced-shape tile (aspect-lock off);
@@ -2351,9 +2836,21 @@
       // since the box already matches the image's own aspect ratio
       const fit = p.cropped ? "xMidYMid slice" : "xMidYMid meet";
       parts.push('<clipPath id="' + clipId + '"><rect x="' + x + '" y="' + y + '" width="' + p.w + '" height="' + p.h + '" rx="' + cornerRadius + '"/></clipPath>');
-      parts.push('<rect x="' + x + '" y="' + y + '" width="' + p.w + '" height="' + p.h + '" fill="#523743" clip-path="url(#' + clipId + ')"/>');
-      parts.push('<image href="' + dataUrl + '" x="' + x + '" y="' + y + '" width="' + p.w + '" height="' + p.h +
-        '" preserveAspectRatio="' + fit + '" clip-path="url(#' + clipId + ')"/>');
+      const image = (url, aspect) => '<image href="' + url + '" x="' + x + '" y="' + y + '" width="' + p.w +
+        '" height="' + p.h + '" preserveAspectRatio="' + aspect + '" clip-path="url(#' + clipId + ')"/>';
+      parts.push('<rect x="' + x + '" y="' + y + '" width="' + p.w + '" height="' + p.h + '" fill="' +
+        tileBackground(item) + '" clip-path="url(#' + clipId + ')"/>');
+      if (isText(item)) {
+        const canvas = document.createElement("canvas");
+        const scale = Math.min(2, 4096 / Math.max(p.w, p.h));
+        canvas.width = Math.max(1, Math.round(p.w * scale));
+        canvas.height = Math.max(1, Math.round(p.h * scale));
+        await paintTile(canvas.getContext("2d"), item, p, 0, 0, canvas.width, canvas.height, scale);
+        parts.push(image(canvas.toDataURL("image/png"), "none"));
+      } else {
+        if (item.fillMode === "blur") parts.push(image(softBackdrop(await getLoadedImage(item), p.w, p.h).toDataURL("image/png"), "none"));
+        parts.push(image(await imageToDataURL(item), fit));
+      }
       done++;
       if (onProgress) onProgress(0.08 + (done / total) * 0.62);
     }
@@ -2541,13 +3038,11 @@
       for (const p of layout.placed) {
         const item = items.find(it => it.id === p.id);
         if (!item) continue;
-        const img = await getLoadedImage(item);
         const dx = offX + p.x * scale, dy = offY + p.y * scale, dw = p.w * scale, dh = p.h * scale;
         ctx.save();
         roundedRectPath(ctx, dx, dy, dw, dh, 6 * scale);
         ctx.clip();
-        if (p.cropped) drawImageCover(ctx, img, dx, dy, dw, dh);
-        else drawImageContain(ctx, img, dx, dy, dw, dh);
+        await paintTile(ctx, item, p, dx, dy, dw, dh, scale);
         ctx.restore();
         done++;
         if (onProgress) onProgress(0.1 + (done / total) * 0.55);
@@ -2783,6 +3278,12 @@
 
   els.clearAllBtn.addEventListener("click", clearAll);
   exportPadding.addEventListener("input", render);
+  exportWidth.addEventListener("input", () => showSelectedHeight?.());
+  exportBackground.addEventListener("input", () => {
+    boardColor.value = exportBackground.value;
+    els.grid.style.backgroundColor = exportBackground.value;
+    scheduleSessionSave();
+  });
   [exportWidth, exportPadding, exportBackground, exportBranding].forEach(control => {
     control.addEventListener("input", renderPreviewContent);
   });
