@@ -1089,7 +1089,6 @@
   let nextId = 1;
   let lockedRows = [];
   let unlockedRuns = [];
-  const resizeFromEdge = new Map();
   let selectedResizeId = null;
   let lastGridWidth = 0;
   const lockLayout = document.getElementById("lockLayout");
@@ -1098,9 +1097,8 @@
   const resizeWeight = document.getElementById("resizeWeight");
   const resizeValue = document.getElementById("resizeValue");
   const resizeHeight = document.getElementById("resizeHeight");
-  let resizeSelectedHeight = null;
-  let showSelectedHeight = null;
-  let positionSelectedHandles = null;
+  let resizeSelectedTile = null;
+  let showSelectedSize = null;
   const tileOptions = document.getElementById("tileOptions");
   const tileFill = document.getElementById("tileFill");
   const tileFillColor = document.getElementById("tileFillColor");
@@ -1303,7 +1301,7 @@
       row.forEach((item, i) => {
         const w = fillWidth * weights[i] / totalWeight;
         result.placed.push({
-          id: item.id, x, y, w, h: rowHeight, type: typeMap.get(item.id),
+          id: item.id, x, y, w, h: rowHeight, naturalWidth: naturalHeight * aspects[i], type: typeMap.get(item.id),
           cropped: isForcedCrop(item, rowLock),
         });
         x += w + GAP;
@@ -1655,7 +1653,7 @@
         if (run.length > 1) unlockedRuns.push(run);
       }
     }
-    resizeSelectedHeight = showSelectedHeight = positionSelectedHandles = null;
+    resizeSelectedTile = showSelectedSize = null;
     updateResizeControls();
 
     // the corner-radius slider is calibrated against the full MAX_CANVAS_W
@@ -1669,9 +1667,6 @@
     els.grid.classList.remove("is-resizing", "is-resizing-row");
     els.grid.replaceChildren();
     const tilesById = new Map();
-    const columnDividers = [];
-
-    resizeFromEdge.clear();
     for (const p of layout.placed) {
       const item = itemsById.get(p.id);
       if (!item) continue;
@@ -1680,27 +1675,28 @@
       tilesById.set(p.id, tile);
       els.grid.appendChild(tile);
     }
-    for (const run of unlockedRuns) {
-      for (let i = 1; i < run.length; i++) {
-        const left = run[i - 1], right = run[i];
-        const rightTile = tilesById.get(right.id);
-        const leftTile = tilesById.get(left.id);
-        const divider = buildTileDivider(left, right, leftTile, rightTile, tilesById, containerWidth, GAP * scale);
-        columnDividers.push({ divider, leftTile, rightTile });
-        els.grid.appendChild(divider);
-      }
-    }
-
     const selected = itemsById.get(selectedResizeId);
     if (lockedRows && selected) {
       const element = tilesById.get(selected.id);
+      const placement = layout.placed.find(tile => tile.id === selected.id);
+      const naturalWidth = placement.naturalWidth * scale;
       const outputScale = () => Number(exportWidth.value) / MAX_CANVAS_W / scale;
-      showSelectedHeight = () => {
-        resizeHeight.value = String(Math.round(readTileFrame(element).h * outputScale()));
+      showSelectedSize = () => {
+        const frame = readTileFrame(element);
+        const relativeWidth = Math.round(frame.w / naturalWidth * 100);
+        resizeWeight.min = Math.min(25, relativeWidth);
+        resizeWeight.max = Math.max(400, relativeWidth);
+        resizeWeight.value = String(relativeWidth);
+        resizeValue.textContent = relativeWidth + "%";
+        resizeHeight.value = String(Math.round(frame.h * outputScale()));
       };
-      showSelectedHeight();
+      showSelectedSize();
       if (!selected.sizeLocked) {
-        resizeSelectedHeight = addHeightHandles(selected, tilesById, columnDividers, containerWidth, GAP * scale, outputScale, scale);
+        const resize = addResizeHandles(selected, tilesById, containerWidth, GAP * scale, outputScale, scale);
+        resizeSelectedTile = {
+          width: percentage => resize("width", naturalWidth * percentage / 100),
+          height: pixels => resize("height", pixels / outputScale())
+        };
       }
     }
   }
@@ -1718,217 +1714,133 @@
     return a + extentA > b + .05 && b + extentB > a + .05;
   }
 
-  function positionColumnDivider(divider, leftTile, rightTile) {
-    const left = readTileFrame(leftTile), right = readTileFrame(rightTile);
-    const top = Math.max(left.y, right.y);
-    const height = Math.min(left.y + left.h, right.y + right.h) - top;
-    divider.hidden = height < 1;
-    divider.style.left = ((right.x + left.x + left.w) / 2) + "px";
-    divider.style.top = top + "px";
-    divider.style.height = Math.max(0, height) + "px";
-  }
-
-  function addHeightHandles(selected, tiles, columns, width, gap, outputScale, scale) {
-    const handles = [];
+  function addResizeHandles(selected, tiles, width, gap, outputScale, scale) {
     const element = tiles.get(selected.id);
     const byId = new Map(items.map(item => [item.id, item]));
+    const axes = {
+      width: { start: "x", size: "w", crossStart: "y", crossSize: "h", sides: ["left", "right"] },
+      height: { start: "y", size: "h", crossStart: "x", crossSize: "w", sides: ["top", "bottom"] }
+    };
+    const handles = [];
 
     function positionHandles() {
       const tile = readTileFrame(element);
-      for (const { handle, side } of handles) {
-        handle.style.left = tile.x + "px";
-        handle.style.width = tile.w + "px";
-        handle.style.top = (tile.y + (side === 1 ? tile.h : 0)) + "px";
+      for (const { handle, axis, side } of handles) {
+        const horizontal = axis === axes.width;
+        const space = tile[axis.start] + (side === 1 ? tile[axis.size] : 0);
+        handle.style.left = (horizontal ? space : tile.x) + "px";
+        handle.style.top = (horizontal ? tile.y : space) + "px";
+        if (horizontal) handle.style.height = tile.h + "px";
+        else handle.style.width = tile.w + "px";
       }
     }
 
-    positionSelectedHandles = positionHandles;
-
-    function measure(side) {
+    function measure(axis, side) {
+      const { start, size, crossStart, crossSize } = axis;
       const frames = new Map([...tiles].map(([id, node]) => [id, readTileFrame(node)]));
       const tile = frames.get(selected.id);
-      const edge = side === 1 ? tile.y + tile.h : -tile.y;
-      const near = rect => side === 1 ? rect.y : -(rect.y + rect.h);
-      const far = rect => near(rect) + rect.h;
-      const hasLocks = items.some(item => item.sizeLocked);
-      let growth = Math.max(0, width * 4 - tile.h);
-      if (side === -1 && hasLocks) growth = Math.min(growth, tile.y);
+      const edge = side === 1 ? tile[start] + tile[size] : -tile[start];
+      const near = rect => side === 1 ? rect[start] : -(rect[start] + rect[size]);
+      const far = rect => near(rect) + rect[size];
+      const crosses = (a, b) => overlap(a[crossStart], a[crossSize], b[crossStart], b[crossSize]);
+      // Keep the board origin and width fixed so distant tiles and locks stay put.
+      const outerSpace = axis === axes.width ? width - tile.x - tile.w : width * 4 - tile.h;
+      let growth = Math.max(0, side === -1 ? tile[start] : outerSpace);
       const neighbours = [];
 
       for (const [id, rect] of frames) {
-        if (id === selected.id || !overlap(tile.x, tile.w, rect.x, rect.w) || near(rect) < edge - .05) continue;
+        if (id === selected.id || !crosses(tile, rect) || near(rect) < edge - .05) continue;
         const distance = Math.max(0, near(rect) - edge - gap);
         const locked = byId.get(id).sizeLocked;
-        const spare = locked ? 0 : Math.max(0, rect.h - 32);
+        const spare = locked ? 0 : Math.max(0, rect[size] - 32);
         growth = Math.min(growth, distance + spare);
         if (locked) continue;
 
         let expansion = Infinity;
         if (distance < .1) {
           for (const [otherId, other] of frames) {
-            if (otherId === id || otherId === selected.id || !overlap(rect.x, rect.w, other.x, other.w) ||
+            if (otherId === id || otherId === selected.id || !crosses(rect, other) ||
               far(other) > near(rect) + .05) continue;
             expansion = Math.min(expansion, Math.max(0, near(rect) - far(other) - gap));
           }
         }
         neighbours.push({ id, rect, distance, expansion });
       }
-      const shrink = Math.max(0, tile.h - 32);
-      return { side, frames, tile, neighbours, min: side === 1 ? -shrink : -growth,
+      const shrink = Math.max(0, tile[size] - 32);
+      return { axis, side, frames, tile, neighbours, min: side === 1 ? -shrink : -growth,
         max: side === 1 ? growth : shrink };
     }
 
-    function describe(handle, pair, delta = 0) {
-      const height = value => Math.round((pair.tile.h + value * pair.side) * outputScale());
-      handle.setAttribute("aria-valuemin", String(Math.min(height(pair.min), height(pair.max))));
-      handle.setAttribute("aria-valuemax", String(Math.max(height(pair.min), height(pair.max))));
-      handle.setAttribute("aria-valuenow", String(height(delta)));
-      handle.setAttribute("aria-valuetext", `${height(delta)} pixels high`);
+    function describe(handle, pair) {
+      const dimension = value => Math.round((pair.tile[pair.axis.size] + value * pair.side) * outputScale());
+      handle.setAttribute("aria-valuemin", String(Math.min(dimension(pair.min), dimension(pair.max))));
+      handle.setAttribute("aria-valuemax", String(Math.max(dimension(pair.min), dimension(pair.max))));
+      handle.setAttribute("aria-valuenow", String(dimension(0)));
+      handle.setAttribute("aria-valuetext", dimension(0) + (pair.axis === axes.width ? " pixels wide" : " pixels high"));
     }
 
     function apply(pair, requestedDelta) {
       const delta = Math.max(pair.min, Math.min(pair.max, requestedDelta));
       if (delta === 0 && !pair.changed) return 0;
       pair.changed = true;
+      const { start, size } = pair.axis;
       const growth = delta * pair.side;
       const next = new Map(pair.frames);
-      next.set(selected.id, { ...pair.tile, y: pair.tile.y + (pair.side === -1 ? delta : 0), h: pair.tile.h + growth });
+      next.set(selected.id, { ...pair.tile, [start]: pair.tile[start] + (pair.side === -1 ? delta : 0),
+        [size]: pair.tile[size] + growth });
       for (const { id, rect, distance, expansion } of pair.neighbours) {
         const moved = growth >= 0 ? Math.max(0, growth - distance)
           : distance < .1 ? Math.max(growth, -expansion) : 0;
-        next.set(id, { ...rect, y: rect.y + (pair.side === 1 ? moved : 0), h: rect.h - moved });
+        next.set(id, { ...rect, [start]: rect[start] + (pair.side === 1 ? moved : 0), [size]: rect[size] - moved });
       }
 
-      const shift = -Math.min(0, ...[...next.values()].map(frame => frame.y));
       let height = 0;
       for (const [id, frame] of next) {
         const node = tiles.get(id);
-        const previousHeight = readTileFrame(node).h;
-        const y = frame.y + shift;
-        node.style.top = y + "px";
+        const previous = readTileFrame(node);
+        node.style.left = frame.x + "px";
+        node.style.top = frame.y + "px";
+        node.style.width = frame.w + "px";
         node.style.height = frame.h + "px";
-        height = Math.max(height, y + frame.h);
+        height = Math.max(height, frame.y + frame.h);
         const item = byId.get(id);
-        item.frame = normalizedFrame({ ...frame, y }, width);
-        if (Math.abs(previousHeight - frame.h) > .05 && (isText(item) || item.fillMode === "blur")) {
-          updateTileArt(node, item, scale);
-        }
+        item.frame = normalizedFrame(frame, width);
+        if (Math.abs(previous.w - frame.w) + Math.abs(previous.h - frame.h) > .05 &&
+          (isText(item) || item.fillMode === "blur")) updateTileArt(node, item, scale);
       }
       els.grid.style.height = height + "px";
-      columns.forEach(({ divider, leftTile, rightTile }) => positionColumnDivider(divider, leftTile, rightTile));
       positionHandles();
-      for (const { handle, side } of handles) describe(handle, measure(side));
+      for (const { handle, axis, side } of handles) describe(handle, measure(axis, side));
       updateResizeValues();
       return growth;
     }
 
-    for (const side of [-1, 1]) {
-      const handle = document.createElement("div");
-      handle.className = "row-divider";
-      handle.tabIndex = 0;
-      handle.setAttribute("role", "separator");
-      handle.setAttribute("aria-orientation", "horizontal");
-      handle.setAttribute("aria-keyshortcuts", "ArrowUp ArrowDown Home End");
-      handle.setAttribute("aria-label", `Resize ${side === -1 ? "top" : "bottom"} of ${imageName(selected)}`);
-      wireDividerDrag(handle, () => measure(side), apply, true);
-      handles.push({ handle, side });
-      describe(handle, measure(side));
-      els.grid.appendChild(handle);
+    for (const axis of Object.values(axes)) {
+      const vertical = axis === axes.height;
+      for (const side of [-1, 1]) {
+        const handle = document.createElement("div");
+        const name = axis.sides[side === -1 ? 0 : 1];
+        handle.className = vertical ? "row-divider" : "tile-divider";
+        handle.dataset.edge = name;
+        handle.tabIndex = 0;
+        handle.setAttribute("role", "separator");
+        handle.setAttribute("aria-orientation", vertical ? "horizontal" : "vertical");
+        handle.setAttribute("aria-keyshortcuts", vertical ? "ArrowUp ArrowDown Home End" : "ArrowLeft ArrowRight Home End");
+        handle.setAttribute("aria-label", "Resize " + name + " of " + imageName(selected));
+        wireDividerDrag(handle, () => measure(axis, side), apply, vertical);
+        handles.push({ handle, axis, side });
+        describe(handle, measure(axis, side));
+        els.grid.appendChild(handle);
+      }
     }
     positionHandles();
 
-    return height => {
-      const desired = height / outputScale() - readTileFrame(element).h;
-      const applied = apply(measure(1), desired);
-      if (Math.abs(desired - applied) > .05) apply(measure(-1), applied - desired);
+    return (dimension, target) => {
+      const axis = axes[dimension];
+      const desired = target - readTileFrame(element)[axis.size];
+      const applied = apply(measure(axis, 1), desired);
+      if (Math.abs(desired - applied) > .05) apply(measure(axis, -1), applied - desired);
     };
-  }
-
-  function buildTileDivider(left, right, leftTile, rightTile, tiles, width, gutter) {
-    const divider = document.createElement("div");
-    divider.className = "tile-divider";
-    divider.tabIndex = 0;
-    divider.setAttribute("role", "separator");
-    divider.setAttribute("aria-orientation", "vertical");
-    divider.setAttribute("aria-keyshortcuts", "ArrowLeft ArrowRight Home End");
-    divider.setAttribute("aria-describedby", "resizeHint");
-    const leftIndex = items.indexOf(left) + 1;
-    const rightIndex = items.indexOf(right) + 1;
-    divider.setAttribute("aria-label", `Resize tiles ${leftIndex} and ${rightIndex}`);
-
-    positionColumnDivider(divider, leftTile, rightTile);
-
-    function measure() {
-      const leftWidth = parseFloat(leftTile.style.width);
-      const rightWidth = parseFloat(rightTile.style.width);
-      const leftWeight = left.resizeWeight || 1;
-      const rightWeight = right.resizeWeight || 1;
-      const leftUnit = leftWidth / leftWeight;
-      const rightUnit = rightWidth / rightWeight;
-      // Keep an edge usable on small screens without permitting a tile that
-      // is already narrower than the minimum to shrink further.
-      let min = Math.max(Math.min(24, leftWidth) - leftWidth,
-        leftUnit * (MIN_RESIZE_WEIGHT - leftWeight), rightUnit * (rightWeight - MAX_RESIZE_WEIGHT));
-      let max = Math.min(rightWidth - Math.min(24, rightWidth),
-        leftUnit * (MAX_RESIZE_WEIGHT - leftWeight), rightUnit * (rightWeight - MIN_RESIZE_WEIGHT));
-      if (left.frame || right.frame) {
-        const a = readTileFrame(leftTile), b = readTileFrame(rightTile);
-        for (const [id, node] of tiles) {
-          if (id === left.id || id === right.id) continue;
-          const other = readTileFrame(node);
-          if (other.x >= a.x + a.w - .05 && overlap(a.y, a.h + gutter, other.y, other.h + gutter)) {
-            max = Math.min(max, Math.max(0, other.x - a.x - a.w - gutter));
-          }
-          if (other.x + other.w <= b.x + .05 && overlap(b.y, b.h + gutter, other.y, other.h + gutter)) {
-            min = Math.max(min, Math.min(0, other.x + other.w + gutter - b.x));
-          }
-        }
-      }
-      return { leftWidth, rightWidth, leftWeight, rightWeight, leftUnit, rightUnit, min, max,
-        rightX: parseFloat(rightTile.style.left), edgeX: parseFloat(divider.style.left) };
-    }
-
-    function describe(pair, delta) {
-      const percent = value => Math.round((pair.leftWidth + value) / (pair.leftWidth + pair.rightWidth) * 100);
-      divider.setAttribute("aria-valuemin", String(percent(pair.min)));
-      divider.setAttribute("aria-valuemax", String(percent(pair.max)));
-      divider.setAttribute("aria-valuenow", String(percent(delta)));
-      divider.setAttribute("aria-valuetext", `Tile ${leftIndex} ${percent(delta)}%, tile ${rightIndex} ${100 - percent(delta)}%`);
-    }
-
-    function resize(pair, requestedDelta) {
-      const delta = Math.max(pair.min, Math.min(pair.max, requestedDelta));
-      left.resizeWeight = pair.leftWeight + delta / pair.leftUnit;
-      right.resizeWeight = pair.rightWeight - delta / pair.rightUnit;
-      leftTile.style.width = (pair.leftWidth + delta) + "px";
-      rightTile.style.width = (pair.rightWidth - delta) + "px";
-      rightTile.style.left = (pair.rightX + delta) + "px";
-      divider.style.left = (pair.edgeX + delta) + "px";
-      if (left.frame || right.frame) {
-        left.frame = normalizedFrame(readTileFrame(leftTile), width);
-        right.frame = normalizedFrame(readTileFrame(rightTile), width);
-      }
-      positionSelectedHandles?.();
-      for (const [item, tile] of [[left, leftTile], [right, rightTile]]) {
-        if (isText(item) || item.fillMode === "blur") {
-          updateTileArt(tile, item, width / (MAX_CANVAS_W - Number(exportPadding.value) * 2));
-        }
-      }
-      describe(pair, delta);
-      updateResizeValues();
-    }
-
-    wireDividerDrag(divider, measure, resize);
-    resizeFromEdge.set(left.id, weight => {
-      const pair = measure();
-      resize(pair, (weight - pair.leftWeight) * pair.leftUnit);
-    });
-    resizeFromEdge.set(right.id, weight => {
-      const pair = measure();
-      resize(pair, (pair.rightWeight - weight) * pair.rightUnit);
-    });
-    describe(measure(), 0);
-    return divider;
   }
 
   function wireDividerDrag(divider, measure, resize, vertical = false) {
@@ -2091,20 +2003,17 @@
       resizeTile.replaceChildren(...eligible.map(item => new Option(imageName(item), item.id)));
     }
     resizeTile.disabled = !selected;
-    resizeWeight.disabled = !unlockedRuns.some(run => run.includes(selected));
+    resizeWeight.disabled = !selected || selected.sizeLocked;
     resizeHeight.disabled = !selected || selected.sizeLocked;
     resizeTile.value = selected ? String(selected.id) : "";
     updateResizeValues();
     document.getElementById("resizeHint").textContent = selected?.sizeLocked
       ? "This tile is locked. Use its padlock to edit its size."
-      : "Select a tile, then drag its handles or enter a height.";
+      : "Select a tile, then drag any of its four edges.";
     syncTileOptions(selected);
   }
 
   function updateResizeValues(layout) {
-    const selected = items.find(item => item.id === selectedResizeId);
-    resizeWeight.value = String(Math.round((selected?.resizeWeight || 1) * 100));
-    resizeValue.textContent = resizeWeight.value + "%";
     const hasSizeLocks = items.some(item => item.sizeLocked);
     resetSizes.textContent = hasSizeLocks ? "Reset unlocked sizes" : "Reset sizing";
     const widthsChanged = hasSizeLocks
@@ -2113,7 +2022,7 @@
     const hasFrames = items.some(item => item.frame);
     resetSizes.disabled = hasFrames ? hasSizeLocks : !widthsChanged && !rowHeightResets(layout).size;
     resetSizes.title = hasFrames && hasSizeLocks ? "Unlock the tiles to reset the layout." : "";
-    showSelectedHeight?.();
+    showSelectedSize?.();
   }
 
   function rowHeightResets(layout) {
@@ -2162,13 +2071,14 @@
     render();
   });
   resizeWeight.addEventListener("input", () => {
-    resizeFromEdge.get(selectedResizeId)?.(Number(resizeWeight.value) / 100);
+    resizeSelectedTile?.width(Number(resizeWeight.value));
+    showSelectedSize?.();
     scheduleSessionSave();
   });
   resizeHeight.addEventListener("change", () => {
     const height = Number(resizeHeight.value);
-    if (resizeHeight.validity.valid && height > 0) resizeSelectedHeight?.(height);
-    showSelectedHeight?.();
+    if (resizeHeight.validity.valid && height > 0) resizeSelectedTile?.height(height);
+    showSelectedSize?.();
     scheduleSessionSave();
   });
   resetSizes.addEventListener("click", () => {
@@ -3278,7 +3188,7 @@
 
   els.clearAllBtn.addEventListener("click", clearAll);
   exportPadding.addEventListener("input", render);
-  exportWidth.addEventListener("input", () => showSelectedHeight?.());
+  exportWidth.addEventListener("input", () => showSelectedSize?.());
   exportBackground.addEventListener("input", () => {
     boardColor.value = exportBackground.value;
     els.grid.style.backgroundColor = exportBackground.value;
